@@ -29,9 +29,14 @@ This project implements a complete Containernet-based network simulation featuri
 git clone https://github.com/Seeker220/containernet-basic.git
 cd containernet-basic
 
+# Validate your environment (optional but recommended)
+sudo ./validate_setup.sh
+
 # Run the network (requires sudo and Containernet installed)
 sudo python3 network_setup.py
 ```
+
+> 📖 **New to this project?** Check out [QUICKSTART.md](QUICKSTART.md) for a 5-minute guide!
 
 Once in the Mininet CLI:
 
@@ -89,7 +94,11 @@ mininet> py net.discover_devices('SmartTV')
 
 ## Documentation
 
+- **[QUICKSTART.md](QUICKSTART.md)**: Quick start guide - get running in 5 minutes!
 - **[TESTING.md](TESTING.md)**: Comprehensive testing guide with examples
+- **[TEST_SEQUENCE.sh](TEST_SEQUENCE.sh)**: Detailed test sequence with expected outputs
+- **[IMPLEMENTATION.md](IMPLEMENTATION.md)**: Complete implementation summary
+- **[VERIFICATION.md](VERIFICATION.md)**: Requirements verification checklist
 - **[todo.md](todo.md)**: Technical requirements and specifications
 
 ## Project Structure
