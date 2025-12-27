@@ -22,7 +22,15 @@ It features an intelligent router with NAT, DNS services, traffic logging, and a
 
 A high-fidelity stateful network simulation using **Containernet** (Docker + Mininet). This project demonstrates a **Transparent Layer 2 Proxy** capable of effectively isolating compromised IoT devices on a LAN without their knowledge, while providing a Stateful Firewall for WAN traffic.
 
-## 🚀 Quick Start
+## � Prerequisites
+*   **OS**: Linux (Ubuntu 20.04+ recommended)
+*   **Core**: [Docker Engine](https://docs.docker.com/engine/install/), [Python 3.8+](https://www.python.org/)
+*   **Network**: [Open vSwitch](https://www.openvswitch.org/), `mininet`
+*   **Python Libs**: `mininet`, `docker`, `scapy`, `requests` (Install via `sudo pip3 install -r requirements.txt` if available, or manually)
+*   **Privileges**: Root access (`sudo`) is required for Mininet and OVS.
+
+## �🚀 Quick Start
+
 
 ### 1. Start the Network
 Run the setup script with `sudo` (required for Docker/Mininet).
