@@ -32,10 +32,10 @@ DEVICE_IPS = {
 
 # Custom MAC addresses for vendor identification (OUI)
 DEVICE_MACS = {
-    "SmartTV": "bc:e1:43:00:00:10",  # Samsung
+    "SmartTV": "bc:e1:43:00:00:10",  # Apple Inc. (Apple TV)
     "Bulb": "24:0a:c4:00:00:20",     # Espressif (IoT)
     "Fridge": "00:01:02:03:04:05",   # Generic
-    "PC": "00:1b:63:00:00:40"        # Apple
+    "PC": "00:1b:63:00:00:40"        # Apple Inc.
 }
 
 class ContainernetNetwork:
@@ -138,10 +138,11 @@ class ContainernetNetwork:
         self.router.cmd(f"ip route add default via {NETWORK_PREFIX}.254")
 
         info("  Setting up NAT and IP forwarding...\n")
+        self.router.cmd("sysctl -w net.ipv4.conf.all.send_redirects=0")
         self.router.cmd("/usr/local/bin/setup_nat.sh")
         
-        info("  Starting dnsmasq for DNS forwarding...\n")
-        self.router.cmd("dnsmasq")
+        info("  Starting dnsmasq for DHCP (DNS disabled)...\n")
+        self.router.cmd("service dnsmasq start")
         
         info("  Starting packet logger in background...\n")
         self.router.cmd("python3 /usr/local/bin/packet_logger.py > /var/log/packet_logger.out 2>&1 &")
@@ -152,7 +153,26 @@ class ContainernetNetwork:
         info("  Starting IP Blacklist Manager...\n")
         self.router.cmd("python3 /usr/local/bin/apply_blacklist.py > /var/log/blacklist_manager.out 2>&1 &")
         
+        info("  Starting Transparent Proxy (LAN Isolation)...\n")
+        self.router.cmd("python3 /usr/local/bin/transparent_proxy.py > /var/log/transparent_proxy.out 2>&1 &")
+        
+        # Verify Services
+        info("  Verifying services...\n")
         time.sleep(2)
+        
+        # Check if DNS Proxy is listening on port 53
+        retry_count = 0
+        while retry_count < 5:
+            check = self.router.cmd("netstat -tuln | grep :53")
+            if ":53" in check:
+                info("  ✓ DNS Proxy active\n")
+                break
+            info("  . Waiting for DNS Proxy...\n")
+            time.sleep(1)
+            retry_count += 1
+            
+        if retry_count == 5:
+            info("  ⚠️ WARNING: DNS Proxy might not be running. check /var/log/dns_proxy.out\n")
         
     def onboard_device(self, device_name):
         """
@@ -200,8 +220,9 @@ class ContainernetNetwork:
         info(f"  Assigned IP details: {res}\n")
 
         # FIX: Force DNS to Router IP (10.0.0.1)
-        # dhclient in valid container environments might not update resolv.conf correctly
-        # or it might be overridden by Docker. We force it here to ensure traffic goes to our proxy.
+        device.cmd("echo 'nameserver 10.0.0.1' > /etc/resolv.conf")
+        
+        # FIX: Force DNS to Router IP (10.0.0.1)
         device.cmd("echo 'nameserver 10.0.0.1' > /etc/resolv.conf")
         
         # Remove default route via eth0 (docker network) and set default to router
@@ -217,6 +238,10 @@ class ContainernetNetwork:
         info(f"*** {device_name} onboarded successfully!\n")
         info(f"    IP: {device_ip}\n")
         info(f"    Gateway: {ROUTER_IP}\n")
+
+        # Register device with Blacklist Manager
+        info(f"  Registering {device_name} with Blacklist Manager...\n")
+        self.router.cmd(f"python3 /usr/local/bin/manage_blacklist.py register {device_name} {mac_addr}")
         
         # Test connectivity
         info(f"  Testing connectivity to router...\n")
@@ -277,7 +302,7 @@ class ContainernetNetwork:
         result = self.router.cmd("tail -10 /var/log/traffic.log 2>/dev/null || echo 'No traffic data yet'")
         info(result)
         
-        info("\n*** Blacklist Encounters (DNS):\n")
+        info("\n*** Blacklist Encounters (Unified):\n")
         result = self.router.cmd("tail -10 /var/log/blacklist_encounters.log 2>/dev/null || echo 'No encounters yet'")
         info(result)
 
@@ -357,8 +382,30 @@ class ContainernetNetwork:
         info("***   net.show_router_logs()\n")
         info("***   net.discover_devices('SmartTV')\n")
         
+        
+        # Apply OpenFlow Isolation Rules (Smart Switch)
+        self.apply_isolation_rules()
+        
         # Make the network object available in CLI
         CLI(self.net, script=None)
+        
+    def apply_isolation_rules(self):
+        info("\n*** Applying Transparent LAN Interception (OpenFlow)...\n")
+        # STEALTH MODE:
+        # 1. ARP passes normally (Priority 100). Devices see real MACs.
+        # 2. Router traffic passes normally (Priority 100).
+        # 2. Return Traffic (Router -> Switch): FLOOD to bypass MAC Learning Loop
+        # We must FLOOD because if we use NORMAL, the switch might learn MACs on Port 1
+        # and send traffic back to the router (Loop), since the Proxy masquerades as the host.
+        cmd1 = "ovs-ofctl add-flow s1 priority=100,in_port=1,actions=FLOOD"
+        info(f"  {cmd1}\n")
+        subprocess.run(cmd1, shell=True)
+        
+        # Rule 2: Redirect ALL other traffic to Router (Interception Layer)
+        # Defines the "Black Hole" that sucks everything to the Router Proxy
+        cmd2 = "ovs-ofctl add-flow s1 priority=50,actions=output:1"
+        info(f"  {cmd2}\n")
+        subprocess.run(cmd2, shell=True)
     
     def stop_network(self):
         """Stop and cleanup the network."""

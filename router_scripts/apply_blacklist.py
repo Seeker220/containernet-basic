@@ -36,6 +36,13 @@ def apply_rules():
     run_cmd("iptables -F BLACKLIST")
     # Ensure chain is used in FORWARD
     run_cmd("iptables -C FORWARD -j BLACKLIST 2>/dev/null || iptables -I FORWARD -j BLACKLIST")
+    
+    # OPTIMIZATION: Fast Path for Established Connections (With Logging)
+    # 1. Log fast-path hits (limited to avoid spam)
+    run_cmd("iptables -C FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -m limit --limit 1/sec -j LOG --log-prefix '[FAST-PATH] ' 2>/dev/null || iptables -I FORWARD 1 -m conntrack --ctstate ESTABLISHED,RELATED -m limit --limit 1/sec -j LOG --log-prefix '[FAST-PATH] '")
+    
+    # 2. Accept fast-path hits
+    run_cmd("iptables -C FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || iptables -I FORWARD 2 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
 
     for device, config in data.items():
         mac = config.get("mac")
@@ -67,7 +74,13 @@ def apply_rules():
                 # Drop it
                 run_cmd(f"iptables -A BLACKLIST -s {blocked_ip} -d {device_ip} -j DROP")
 
+import sys
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--once":
+        apply_rules()
+        return
+
     while True:
         try:
             apply_rules()
