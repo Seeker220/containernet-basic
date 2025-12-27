@@ -35,17 +35,21 @@ containernet> py net.onboard_device('SmartTV')
 *   **Verification**: The device will request an IP via DHCP (`10.0.0.x`) and verify router connectivity.
 *   **Discovery**: You can scan the network using `router arp-scan --interface=router-eth0 --localnet`.
 
+
 ### 6. Dynamic Blacklist Manager 🛡️
 
 The router includes a dynamic blacklist manager to block/unblock domains and IPs per device.
 
 | Command | Description | Example |
 | :--- | :--- | :--- |
+| `py net.onboard_device('Device')` | Connect & register a device | `py net.onboard_device('SmartTV')` |
 | `py net.block_domain(device, domain)` | Block a domain (DNS) | `py net.block_domain('SmartTV', 'netflix.com')` |
 | `py net.unblock_domain(device, domain)` | Unblock a domain | `py net.unblock_domain('SmartTV', 'netflix.com')` |
-| `py net.block_ip(device, ip)` | Block an IP address | `py net.block_ip('SmartTV', '1.1.1.1')` |
+| `py net.block_ip(device, ip)` | Block an IP address (WAN/LAN) | `py net.block_ip('SmartTV', '1.1.1.1')` |
 | `py net.unblock_ip(device, ip)` | Unblock an IP address | `py net.unblock_ip('SmartTV', '1.1.1.1')` |
-| `py net.show_router_logs()` | Show all logs | `py net.show_router_logs()` |
+| `py net.show_blacklist()` | Show all active rules | `py net.show_blacklist()` |
+| `py net.show_router_logs()` | Show unified security logs | `py net.show_router_logs()` |
+
 
 **Behavior:**
 *   **DNS Blocking**: Returns `NXDOMAIN` for blocked domains.
@@ -73,10 +77,31 @@ sudo docker exec -it mn.SmartTV /bin/bash
 root@SmartTV:/# ping google.com
 ```
 
-## Troubleshooting
-*   **Network Conflicts**: If the script fails, run `sudo mn -c` to clean up.
-*   **DNS Issues**: If devices bypass the proxy, the onboarding script forces `/etc/resolv.conf` to `10.0.0.1`.
-*   **Host Unreachable**: If you see this on the LAN, it means the proxy correctly intercepted and blocked the traffic (or ARP).
+## 🧹 Cleanup & Reset
+If you need to restart the network or if the script crashes, perform a full cleanup to avoid "Address already in use" errors.
+
+1.  **Stop Mininet**:
+    ```bash
+    sudo mn -c
+    ```
+2.  **Remove Stale Docker Containers** (Essential if `mn -c` hangs):
+    ```bash
+    # Stop and remove all containers
+    sudo docker stop $(sudo docker ps -aq)
+    sudo docker rm $(sudo docker ps -aq)
+    ```
+3.  **Kill Stale Processes**:
+    ```bash
+    sudo pkill -f network_setup.py
+    ```
+
+## Troubleshooting & Verification
+*   **Packet Logs**: `/var/log/blacklist_encounters.log` on the router shows all block events.
+*   **Stealth Mode**: If you block `A -> B`, `A` cannot see `B` (ARP ignored). `B` can send to `A`, but `A` will drop the return path (ARP ignored), causing **Destination Host Unreachable**.
+*   **Verification Commands**:
+    *   **Ping**: `SmartTV ping -c 1 8.8.8.8` (WAN) or `10.0.0.160` (LAN).
+    *   **DNS**: `SmartTV nslookup google.com`.
+    *   **ARP**: `SmartTV arp-scan --localnet` (See who is visible).
 
 ## Network Layout
 | Node | Role | IP | Details |
