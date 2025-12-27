@@ -9,48 +9,28 @@ It features an intelligent router with NAT, DNS services, traffic logging, and a
 *   **IoT Devices**: Simulates "SmartTV", "Bulb", "Fridge", and "PC" as separate Docker containers.
 *   **Dynamic DNS Proxy**: Intercepts DNS queries to block specific domains (returns `NXDOMAIN`).
 *   **IP Blacklist Manager**: Blocks incoming/outgoing traffic for specific IPs.
-*   **Traffic Logging**: Logs full flow metadata (IP/TCP/UDP/ICMP) and blacklist encounters.
-*   **Custom MAC Addresses**: Simulates real vendor OUIs (e.g., Samsung for TV, Espressif for Bulb).
-*   **CLI Management**: Dynamic command-line interface to block/unblock resources at runtime.
+*   **Stateful LAN Proxy ("Smart Switch")**:
+    *   Intercepts traffic between devices on the same LAN (ARP/IP).
+    *   Enforces isolation and blacklisting rules undetectable to the endpoints (Layer 2 Transparency).
+    *   Uses **Stateful Flow Caching** for performance (Packet 1: Check Rules -> Packet 2+: Fast Path).
+# IoT Security Testbed: Use-Case "Undetectable LAN Isolation"
 
-## Quick Start
+A high-fidelity stateful network simulation using **Containernet** (Docker + Mininet). This project demonstrates a **Transparent Layer 2 Proxy** capable of effectively isolating compromised IoT devices on a LAN without their knowledge, while providing a Stateful Firewall for WAN traffic.
 
-### 1. Requirements
-*   Ubuntu 20.04+ (or compatible Linux)
-*   Docker
-*   Open vSwitch
-*   Python 3
+## 🚀 Quick Start
 
-### 2. Installation
-Run the install script to set up dependencies and building the project:
-```bash
-./util/install.sh
-```
-
-### 3. Running the Network
-Start the network simulation:
+### 1. Start the Network
+Run the setup script with `sudo` (required for Docker/Mininet).
 ```bash
 sudo python3 network_setup.py
 ```
-*Note: Run with `sudo` as Mininet requires root privileges.*
+*   **Initial State**: The Router is online. All IoT devices (`SmartTV`, `Bulb`, etc.) are created but **disconnected** (cables unplugged).
+*   **CLI**: You will be dropped into the `containernet>` CLI.
 
-## Usage
-
-### 4. CLI Commands
-Once the CLI starts (`containernet>`), you can key in commands:
-
-| Command | Description |
-| :--- | :--- |
-| `nodes` | List all running nodes |
-| `py net.onboard_device('DeviceName')` | Connect a device (e.g., `SmartTV`) to the network |
-| `device ping target` | Ping from a device (e.g., `SmartTV ping google.com`) |
-| `exit` | Stop the network and clean up |
-
-### 5. Onboarding Devices
-Devices start disconnected. Connect them manually:
+### 2. Connect a Device (Manual Onboarding)
+Simulate connecting a device to the network (plugging in the cable).
 ```bash
 containernet> py net.onboard_device('SmartTV')
-containernet> py net.onboard_device('Bulb')
 ```
 *   **Verification**: The device will request an IP via DHCP (`10.0.0.x`) and verify router connectivity.
 *   **Discovery**: You can scan the network using `router arp-scan --interface=router-eth0 --localnet`.
@@ -69,15 +49,21 @@ The router includes a dynamic blacklist manager to block/unblock domains and IPs
 
 **Behavior:**
 *   **DNS Blocking**: Returns `NXDOMAIN` for blocked domains.
-*   **IP Blocking**: Drops packets at the router level (updates every 30s).
-*   **Logging**: Attempts are logged in the router logs.
+*   **WAN IP Blocking**: Uses `iptables` with State Tracking (Fast Path for established flows).
+*   **LAN IP Blocking**: Uses `transparent_proxy.py` with Flow Caching. Blocks are undetectable (drop silently or Host Unreachable).
 
-### 7. Logs & Debugging
+### 7. Logs & Debugging 📊
 View logs directly from the CLI:
 ```bash
 containernet> py net.show_router_logs()
 ```
-This shows DHCP, ARP, Traffic Metadata, and Blacklist Encounters (DNS & IP).
+
+**Log Tags to Look For:**
+*   `[DNS-BLOCK]`: A domain query was blocked.
+*   `[IP-BLOCK]`: A WAN packet was blocked by iptables.
+*   `[FAST-PATH]`: Allowed WAN traffic bypassing Deep Packet Inspection (Performance).
+*   `[LAN-BLOCK-TRY]`: A local LAN packet (ARP/IP) was intercepted and blocked.
+*   `[Cached]`: A LAN packet hit the Flow Cache (Performance).
 
 ## Manual Interaction
 You can open a shell inside any container:
@@ -90,17 +76,17 @@ root@SmartTV:/# ping google.com
 ## Troubleshooting
 *   **Network Conflicts**: If the script fails, run `sudo mn -c` to clean up.
 *   **DNS Issues**: If devices bypass the proxy, the onboarding script forces `/etc/resolv.conf` to `10.0.0.1`.
-*   **IP Blocking Delay**: IP blocks might take up to 30 seconds to apply (polling interval).
+*   **Host Unreachable**: If you see this on the LAN, it means the proxy correctly intercepted and blocked the traffic (or ARP).
 
 ## Network Layout
 | Node | Role | IP | Details |
 | :--- | :--- | :--- | :--- |
-| **Router** | Gateway | `10.0.0.1` | DHCP Server, DNS Proxy, Firewall |
+| **Router** | Gateway | `10.0.0.1` | DHCP Server, DNS Proxy, Firewall, LAN Proxy |
 | **SmartTV** | IoT Device | DHCP | Samsung Smart TV |
 | **Bulb** | IoT Device | DHCP | Smart Lightbulb |
 
 ## Future Roadmap 🚀
-*   **Intercept Local Traffic**: Currently, devices on the same LAN can communicate directly via the switch, bypassing the router. Future updates will implement **Client Isolation** using OpenFlow rules on the switch or Private VLANs to force all traffic through the router for inspection.
+*   **Time-Based Rules**: Block Netflix only during study hours.
 *   **Deep Packet Inspection (DPI)**: Analyze packet payloads for malicious patterns.
 *   **Web Dashboard**: A GUI for managing the network and blacklist rules.
 

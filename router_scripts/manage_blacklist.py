@@ -27,6 +27,25 @@ def save_blacklist(data):
         print(f"Error saving blacklist: {e}")
         sys.exit(1)
 
+import subprocess
+
+def run_cmd(cmd):
+    subprocess.run(cmd, shell=True, check=False)
+
+def apply_and_kill_state(blocked_val):
+    """Force rule application and kill state for the blocked target."""
+    print("  -> Applying rules immediately...")
+    run_cmd("/usr/local/bin/apply_blacklist.py --once")
+    
+    # Check if value is IP, if so kill state
+    # If domain, we rely on DNS block, no conntrack involved (UDP 53 usually prompt)
+    import re
+    if re.match(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$", blocked_val):
+        print(f"  -> Killing active connections to {blocked_val}...")
+        run_cmd(f"conntrack -D -d {blocked_val} >/dev/null 2>&1")
+        # Also kill by source just in case
+        run_cmd(f"conntrack -D -s {blocked_val} >/dev/null 2>&1")
+
 def main():
     parser = argparse.ArgumentParser(description="Manage Containernet Router Blacklist")
     subparsers = parser.add_subparsers(dest="action", required=True)
@@ -46,6 +65,11 @@ def main():
     # SHOW command
     parser_show = subparsers.add_parser("show", help="Show current rules")
 
+    # REGISTER command
+    parser_register = subparsers.add_parser("register", help="Register a new device")
+    parser_register.add_argument("device", help="Device name")
+    parser_register.add_argument("mac", help="Device MAC address")
+
     args = parser.parse_args()
     data = load_blacklist()
 
@@ -54,6 +78,24 @@ def main():
         return
 
     device = args.device
+
+    if args.action == "register":
+        mac = args.mac
+        if device not in data:
+            data[device] = {
+                "mac": mac,
+                "block_domains": [],
+                "block_ips": []
+            }
+            save_blacklist(data)
+            print(f"Registered new device: {device} ({mac})")
+        else:
+            # Update MAC if changed
+            data[device]["mac"] = mac
+            save_blacklist(data)
+            print(f"Updated device: {device} ({mac})")
+        return
+
     rule_type = args.type
     value = args.value
 
@@ -71,6 +113,7 @@ def main():
             data[device][key] = current_list
             save_blacklist(data)
             print(f"Added {rule_type} block: {value} for {device}")
+            apply_and_kill_state(value)
         else:
             print(f"Warning: {value} is already blocked for {device}")
 
@@ -80,6 +123,8 @@ def main():
             data[device][key] = current_list
             save_blacklist(data)
             print(f"Removed {rule_type} block: {value} for {device}")
+            # Also apply, but no need to kill state (allowing traffic)
+            run_cmd("/usr/local/bin/apply_blacklist.py --once")
         else:
             print(f"Warning: {value} was not blocked for {device}")
 
