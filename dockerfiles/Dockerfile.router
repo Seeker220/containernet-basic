@@ -25,19 +25,25 @@ RUN pip3 install scapy
 RUN mkdir -p /var/log
 
 # Copy router scripts
+# Copy router scripts
 COPY router_scripts/setup_nat.sh /usr/local/bin/setup_nat.sh
 COPY router_scripts/packet_logger.py /usr/local/bin/packet_logger.py
+COPY router_scripts/dns_proxy.py /usr/local/bin/dns_proxy.py
+COPY router_scripts/apply_blacklist.py /usr/local/bin/apply_blacklist.py
+COPY router_scripts/manage_blacklist.py /usr/local/bin/manage_blacklist.py
+COPY router_scripts/blacklist.json /usr/local/bin/blacklist.json
 
 # Make scripts executable
-RUN chmod +x /usr/local/bin/setup_nat.sh
+RUN chmod +x /usr/local/bin/*.sh /usr/local/bin/*.py
 
-# Configure dnsmasq
+# Configure dnsmasq (DHCP ONLY - DNS disabled on port 53)
+# port=0 disables DNS function so python script can use port 53
 RUN echo "listen-address=10.0.0.1" > /etc/dnsmasq.conf && \
+    echo "port=0" >> /etc/dnsmasq.conf && \
     echo "bind-interfaces" >> /etc/dnsmasq.conf && \
-    echo "server=8.8.8.8" >> /etc/dnsmasq.conf && \
-    echo "server=8.8.4.4" >> /etc/dnsmasq.conf && \
-    echo "log-queries" >> /etc/dnsmasq.conf && \
-    echo "log-facility=/var/log/dnsmasq.log" >> /etc/dnsmasq.conf
+    echo "dhcp-range=10.0.0.100,10.0.0.200,12h" >> /etc/dnsmasq.conf && \
+    echo "dhcp-option=option:router,10.0.0.1" >> /etc/dnsmasq.conf && \
+    echo "dhcp-option=option:dns-server,10.0.0.1" >> /etc/dnsmasq.conf
 
 # Keep container running
 CMD ["/bin/bash", "-c", "tail -f /dev/null"]

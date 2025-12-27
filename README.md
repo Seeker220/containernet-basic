@@ -1,178 +1,106 @@
-# Containernet Intelligent Router Setup
+# Containernet IoT Network with Intelligent Router
 
-A virtualized network environment using Containernet with an intelligent router and IoT devices supporting dynamic onboarding, NAT, DNS forwarding, and comprehensive logging.
-
-## Overview
-
-This project implements a complete Containernet-based network simulation featuring:
-
-- **Intelligent Router**: Docker container acting as a gateway with NAT, DNS forwarding (dnsmasq), and packet logging (Scapy)
-- **IoT Devices**: Four containerized devices (SmartTV, Bulb, Fridge, PC) that can be dynamically onboarded
-- **Dynamic Onboarding**: Devices start disconnected and can be connected to the network at runtime
-- **Internet Access**: Full NAT support to access external internet via host WAN
-- **Device Discovery**: Tools to discover and communicate with devices on the LAN
-- **Comprehensive Logging**: Router logs all ARP and DHCP activity with timestamps and MAC addresses
+This project simulates a home IoT network using [Containernet](https://containernet.github.io/).
+It features an intelligent router with NAT, DNS services, traffic logging, and a **Dynamic Blacklist Manager**.
 
 ## Features
 
-✅ **Dynamic Device Onboarding** - Connect devices to the router at runtime  
-✅ **NAT Masquerading** - Internet access from all containers via host WAN  
-✅ **DNS Forwarding** - Local DNS server with upstream forwarding to 8.8.8.8  
-✅ **Packet Logging** - Real-time ARP and DHCP packet logging with Scapy  
-✅ **Device Discovery** - ARP scanning and ping sweeps to find LAN devices  
-✅ **Full Router Features** - IP forwarding, iptables rules, DNS queries  
+*   **Intelligent Router**: Acts as a gateway (`10.0.0.1`) providing NAT for internet access.
+*   **IoT Devices**: Simulates "SmartTV", "Bulb", "Fridge", and "PC" as separate Docker containers.
+*   **Dynamic DNS Proxy**: Intercepts DNS queries to block specific domains (returns `NXDOMAIN`).
+*   **IP Blacklist Manager**: Blocks incoming/outgoing traffic for specific IPs.
+*   **Traffic Logging**: Logs full flow metadata (IP/TCP/UDP/ICMP) and blacklist encounters.
+*   **Custom MAC Addresses**: Simulates real vendor OUIs (e.g., Samsung for TV, Espressif for Bulb).
+*   **CLI Management**: Dynamic command-line interface to block/unblock resources at runtime.
 
 ## Quick Start
 
+### 1. Requirements
+*   Ubuntu 20.04+ (or compatible Linux)
+*   Docker
+*   Open vSwitch
+*   Python 3
+
+### 2. Installation
+Run the install script to set up dependencies and building the project:
 ```bash
-# Clone the repository
-git clone https://github.com/Seeker220/containernet-basic.git
-cd containernet-basic
+./util/install.sh
+```
 
-# Validate your environment (optional but recommended)
-sudo ./validate_setup.sh
-
-# Run the network (requires sudo and Containernet installed)
+### 3. Running the Network
+Start the network simulation:
+```bash
 sudo python3 network_setup.py
 ```
+*Note: Run with `sudo` as Mininet requires root privileges.*
 
-> 📖 **New to this project?** Check out [QUICKSTART.md](QUICKSTART.md) for a 5-minute guide!
+## Usage
 
-Once in the Mininet CLI:
+### 4. CLI Commands
+Once the CLI starts (`containernet>`), you can key in commands:
 
+| Command | Description |
+| :--- | :--- |
+| `nodes` | List all running nodes |
+| `py net.onboard_device('DeviceName')` | Connect a device (e.g., `SmartTV`) to the network |
+| `device ping target` | Ping from a device (e.g., `SmartTV ping google.com`) |
+| `exit` | Stop the network and clean up |
+
+### 5. Onboarding Devices
+Devices start disconnected. Connect them manually:
 ```bash
-# Onboard devices
-mininet> py net.onboard_device('Bulb')
-mininet> py net.onboard_device('Fridge')
-mininet> py net.onboard_device('PC')
+containernet> py net.onboard_device('SmartTV')
+containernet> py net.onboard_device('Bulb')
+```
+*   **Verification**: The device will request an IP via DHCP (`10.0.0.x`) and verify router connectivity.
+*   **Discovery**: You can scan the network using `router arp-scan --interface=router-eth0 --localnet`.
 
-# Test connectivity
-mininet> SmartTV ping -c 3 google.com
-mininet> Bulb ping -c 3 10.0.0.1
+### 6. Dynamic Blacklist Manager 🛡️
 
-# View router logs
-mininet> py net.show_router_logs()
+The router includes a dynamic blacklist manager to block/unblock domains and IPs per device.
 
-# Discover devices
-mininet> py net.discover_devices('SmartTV')
+| Command | Description | Example |
+| :--- | :--- | :--- |
+| `py net.block_domain(device, domain)` | Block a domain (DNS) | `py net.block_domain('SmartTV', 'netflix.com')` |
+| `py net.unblock_domain(device, domain)` | Unblock a domain | `py net.unblock_domain('SmartTV', 'netflix.com')` |
+| `py net.block_ip(device, ip)` | Block an IP address | `py net.block_ip('SmartTV', '1.1.1.1')` |
+| `py net.unblock_ip(device, ip)` | Unblock an IP address | `py net.unblock_ip('SmartTV', '1.1.1.1')` |
+| `py net.show_router_logs()` | Show all logs | `py net.show_router_logs()` |
+
+**Behavior:**
+*   **DNS Blocking**: Returns `NXDOMAIN` for blocked domains.
+*   **IP Blocking**: Drops packets at the router level (updates every 30s).
+*   **Logging**: Attempts are logged in the router logs.
+
+### 7. Logs & Debugging
+View logs directly from the CLI:
+```bash
+containernet> py net.show_router_logs()
+```
+This shows DHCP, ARP, Traffic Metadata, and Blacklist Encounters (DNS & IP).
+
+## Manual Interaction
+You can open a shell inside any container:
+```bash
+# In a separate terminal
+sudo docker exec -it mn.SmartTV /bin/bash
+root@SmartTV:/# ping google.com
 ```
 
-## Architecture
+## Troubleshooting
+*   **Network Conflicts**: If the script fails, run `sudo mn -c` to clean up.
+*   **DNS Issues**: If devices bypass the proxy, the onboarding script forces `/etc/resolv.conf` to `10.0.0.1`.
+*   **IP Blocking Delay**: IP blocks might take up to 30 seconds to apply (polling interval).
 
-```
-                    Internet
-                       |
-                       | (NAT)
-                       |
-                   [Router]
-                  10.0.0.1
-                     |
-                  [Switch]
-                     |
-      +--------------+---------------+--------------+
-      |              |               |              |
-  [SmartTV]      [Bulb]         [Fridge]         [PC]
-  10.0.0.10     10.0.0.20       10.0.0.30      10.0.0.40
-```
+## Network Layout
+| Node | Role | IP | Details |
+| :--- | :--- | :--- | :--- |
+| **Router** | Gateway | `10.0.0.1` | DHCP Server, DNS Proxy, Firewall |
+| **SmartTV** | IoT Device | DHCP | Samsung Smart TV |
+| **Bulb** | IoT Device | DHCP | Smart Lightbulb |
 
-## Network Configuration
+## Future Roadmap 🚀
+*   **Intercept Local Traffic**: Currently, devices on the same LAN can communicate directly via the switch, bypassing the router. Future updates will implement **Client Isolation** using OpenFlow rules on the switch or Private VLANs to force all traffic through the router for inspection.
+*   **Deep Packet Inspection (DPI)**: Analyze packet payloads for malicious patterns.
+*   **Web Dashboard**: A GUI for managing the network and blacklist rules.
 
-- **Network**: 10.0.0.0/24
-- **Router**: 10.0.0.1 (gateway)
-- **SmartTV**: 10.0.0.10
-- **Bulb**: 10.0.0.20
-- **Fridge**: 10.0.0.30
-- **PC**: 10.0.0.40
-- **NAT**: 10.0.0.254 (bridge to host)
-
-## Requirements
-
-- Containernet (https://containernet.github.io/)
-- Docker
-- Python 3
-- Linux host with network access
-
-## Documentation
-
-- **[QUICKSTART.md](QUICKSTART.md)**: Quick start guide - get running in 5 minutes!
-- **[TESTING.md](TESTING.md)**: Comprehensive testing guide with examples
-- **[TEST_SEQUENCE.sh](TEST_SEQUENCE.sh)**: Detailed test sequence with expected outputs
-- **[IMPLEMENTATION.md](IMPLEMENTATION.md)**: Complete implementation summary
-- **[VERIFICATION.md](VERIFICATION.md)**: Requirements verification checklist
-- **[todo.md](todo.md)**: Technical requirements and specifications
-
-## Project Structure
-
-```
-containernet-basic/
-├── network_setup.py          # Main Containernet script
-├── dockerfiles/
-│   ├── Dockerfile.router     # Router container with NAT/DNS/logging
-│   └── Dockerfile.iot        # IoT device container
-├── router_scripts/
-│   ├── setup_nat.sh          # NAT masquerading setup
-│   └── packet_logger.py      # Scapy-based packet logger
-├── TESTING.md                # Testing guide
-├── README.md                 # This file
-└── todo.md                   # Technical specifications
-```
-
-## Key Components
-
-### Router Container
-- **Base Image**: Ubuntu 20.04
-- **Services**: 
-  - NAT masquerading via iptables
-  - DNS forwarding via dnsmasq
-  - Packet logging via Scapy
-- **Logs**:
-  - `/var/log/onboarding.log` - ARP/DHCP activity
-  - `/var/log/dnsmasq.log` - DNS queries
-
-### IoT Containers
-- **Base Image**: Ubuntu 20.04
-- **Tools**: iproute2, ping, curl, net-tools, dnsutils, arp-scan
-- **Networking**: Static IP assignment, configurable at runtime
-
-## Testing
-
-See [TESTING.md](TESTING.md) for detailed testing procedures including:
-- Device onboarding tests
-- Connectivity tests (router, internet, DNS)
-- Device discovery on LAN
-- Router log verification
-- Troubleshooting guide
-
-## Implementation Details
-
-### Dynamic Onboarding Process
-
-When you onboard a device:
-1. Link is created between device and switch
-2. IP address is configured (static)
-3. Default route set to router (10.0.0.1)
-4. DNS configured (router + fallback to 8.8.8.8)
-5. ARP announcement sent to router
-6. Connectivity test performed
-
-### Router Services
-
-The router automatically starts:
-- **NAT**: IP forwarding + iptables MASQUERADE
-- **DNS**: dnsmasq listening on 10.0.0.1
-- **Logging**: Scapy packet sniffer in background
-
-### Internet Access
-
-All devices access internet through:
-1. Default route → Router (10.0.0.1)
-2. Router NAT → NAT bridge (10.0.0.254)
-3. NAT bridge → Host WAN → Internet
-
-## License
-
-This project is open source and available for educational purposes.
-
-## Authors
-
-Created as part of an intelligent router virtualization project using Containernet.

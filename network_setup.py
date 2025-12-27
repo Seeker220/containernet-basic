@@ -30,6 +30,14 @@ DEVICE_IPS = {
     "PC": f"{NETWORK_PREFIX}.40"
 }
 
+# Custom MAC addresses for vendor identification (OUI)
+DEVICE_MACS = {
+    "SmartTV": "bc:e1:43:00:00:10",  # Samsung
+    "Bulb": "24:0a:c4:00:00:20",     # Espressif (IoT)
+    "Fridge": "00:01:02:03:04:05",   # Generic
+    "PC": "00:1b:63:00:00:40"        # Apple
+}
+
 class ContainernetNetwork:
     def __init__(self):
         """Initialize the Containernet network."""
@@ -99,6 +107,18 @@ class ContainernetNetwork:
         )
         self.nat.configDefault()
         
+        # Attach methods to net object for CLI access
+        self.net.onboard_device = self.onboard_device
+        self.net.test_device_connectivity = self.test_device_connectivity
+        self.net.show_router_logs = self.show_router_logs
+        self.net.discover_devices = self.discover_devices
+        
+        self.net.block_domain = self.block_domain
+        self.net.unblock_domain = self.unblock_domain
+        self.net.block_ip = self.block_ip
+        self.net.unblock_ip = self.unblock_ip
+        self.net.show_blacklist = self.show_blacklist
+
     def start_network(self):
         """Start the network."""
         info("*** Starting network\n")
@@ -114,6 +134,9 @@ class ContainernetNetwork:
         
     def _configure_router(self):
         """Configure the router with NAT, DNS, and logging."""
+        info("  Setting default gateway for router...\n")
+        self.router.cmd(f"ip route add default via {NETWORK_PREFIX}.254")
+
         info("  Setting up NAT and IP forwarding...\n")
         self.router.cmd("/usr/local/bin/setup_nat.sh")
         
@@ -122,6 +145,12 @@ class ContainernetNetwork:
         
         info("  Starting packet logger in background...\n")
         self.router.cmd("python3 /usr/local/bin/packet_logger.py > /var/log/packet_logger.out 2>&1 &")
+        
+        info("  Starting Blacklist DNS Proxy...\n")
+        self.router.cmd("python3 /usr/local/bin/dns_proxy.py > /var/log/dns_proxy.out 2>&1 &")
+        
+        info("  Starting IP Blacklist Manager...\n")
+        self.router.cmd("python3 /usr/local/bin/apply_blacklist.py > /var/log/blacklist_manager.out 2>&1 &")
         
         time.sleep(2)
         
@@ -142,37 +171,46 @@ class ContainernetNetwork:
         
         info(f"*** Onboarding {device_name}...\n")
         
-        # Check if already connected
-        result = device.cmd("ip addr show eth0 2>/dev/null | grep 'inet ' | wc -l")
-        if result.strip() != "0":
-            info(f"*** {device_name} is already onboarded\n")
-            return True
+        # Check if already connected by checking if eth1 exists
+        result = device.cmd("ip link show eth1 2>&1")
+        if "does not exist" not in result and "Cannot find device" not in result:
+             # Interface exists, check if it has the correct IP
+             ip_check = device.cmd(f"ip addr show eth1 | grep {device_ip}")
+             if device_ip in ip_check:
+                 info(f"*** {device_name} is already onboarded\n")
+                 return True
         
-        # Add link to switch
-        info(f"  Linking {device_name} to switch...\n")
-        self.net.addLink(device, self.switch)
+        # Add link to switch, explicitly naming interface eth1 and setting MAC
+        mac_addr = DEVICE_MACS.get(device_name)
+        info(f"  Linking {device_name} to switch (MAC: {mac_addr})...\n")
+        self.net.addLink(device, self.switch, intfName1='eth1', addr1=mac_addr)
         
         # Wait for interface to come up
         time.sleep(1)
         
-        # Configure IP address
-        info(f"  Setting IP address to {device_ip}/{CIDR}...\n")
-        device.cmd(f"ip addr flush dev eth0")
-        device.cmd(f"ip addr add {device_ip}/{CIDR} dev eth0")
-        device.cmd(f"ip link set eth0 up")
+        # Configure IP address via DHCP
+        info(f"  Requesting IP via DHCP on eth1...\n")
+        # Ensure interface is up
+        device.cmd(f"ip link set eth1 up")
+        # Run dhclient (v for verbose, we might not see output but it helps debug)
+        device.cmd(f"dhclient -v eth1")
         
-        # Set default gateway to router
-        info(f"  Setting default gateway to {ROUTER_IP}...\n")
-        device.cmd(f"ip route add default via {ROUTER_IP}")
+        # Verify IP assignment
+        res = device.cmd(f"ip addr show eth1")
+        info(f"  Assigned IP details: {res}\n")
+
+        # FIX: Force DNS to Router IP (10.0.0.1)
+        # dhclient in valid container environments might not update resolv.conf correctly
+        # or it might be overridden by Docker. We force it here to ensure traffic goes to our proxy.
+        device.cmd("echo 'nameserver 10.0.0.1' > /etc/resolv.conf")
         
-        # Configure DNS
-        info(f"  Configuring DNS...\n")
-        device.cmd(f"echo 'nameserver {ROUTER_IP}' > /etc/resolv.conf")
-        device.cmd(f"echo 'nameserver 8.8.8.8' >> /etc/resolv.conf")
+        # Remove default route via eth0 (docker network) and set default to router
+        device.cmd("ip route del default")
+        device.cmd(f"ip route add default via {ROUTER_IP} dev eth1")
         
-        # Send ARP announcement
         info(f"  Announcing presence on network...\n")
-        device.cmd(f"arping -c 2 -I eth0 {ROUTER_IP} > /dev/null 2>&1 &")
+        # Announce presence via ARP (using valid MAC)
+        device.cmd(f"arping -c 3 -I eth1 -S {mac_addr} {ROUTER_IP}")
         
         time.sleep(1)
         
@@ -235,6 +273,52 @@ class ContainernetNetwork:
         result = self.router.cmd("tail -20 /var/log/dnsmasq.log 2>/dev/null || echo 'No DNS logs yet'")
         info(result)
     
+        info("\n*** Traffic Metadata Logs (last 10 lines):\n")
+        result = self.router.cmd("tail -10 /var/log/traffic.log 2>/dev/null || echo 'No traffic data yet'")
+        info(result)
+        
+        info("\n*** Blacklist Encounters (DNS):\n")
+        result = self.router.cmd("tail -10 /var/log/blacklist_encounters.log 2>/dev/null || echo 'No encounters yet'")
+        info(result)
+
+        info("\n*** Blacklist Encounters (IP - from Kernel):\n")
+        # Run dmesg on host because container might be restricted
+        dmesg_out = subprocess.getoutput("dmesg | grep '\[IP' | tail -50")
+        if dmesg_out:
+            info(dmesg_out + "\n")
+        else:
+            info("No IP blocks yet\n")
+
+    def block_domain(self, device, domain):
+        """Block a domain for a specific device."""
+        info(f"*** Blocking domain '{domain}' for '{device}'...\n")
+        res = self.router.cmd(f"python3 /usr/local/bin/manage_blacklist.py add {device} domain {domain}")
+        info(res)
+        
+    def unblock_domain(self, device, domain):
+        """Unblock a domain for a specific device."""
+        info(f"*** Unblocking domain '{domain}' for '{device}'...\n")
+        res = self.router.cmd(f"python3 /usr/local/bin/manage_blacklist.py remove {device} domain {domain}")
+        info(res)
+
+    def block_ip(self, device, ip_addr):
+        """Block an IP for a specific device."""
+        info(f"*** Blocking IP '{ip_addr}' for '{device}'...\n")
+        res = self.router.cmd(f"python3 /usr/local/bin/manage_blacklist.py add {device} ip {ip_addr}")
+        info(res)
+
+    def unblock_ip(self, device, ip_addr):
+        """Unblock an IP for a specific device."""
+        info(f"*** Unblocking IP '{ip_addr}' for '{device}'...\n")
+        res = self.router.cmd(f"python3 /usr/local/bin/manage_blacklist.py remove {device} ip {ip_addr}")
+        info(res)
+
+    def show_blacklist(self):
+        """Show current blacklist configuration."""
+        info("*** Current Blacklist Configuration:\n")
+        res = self.router.cmd("python3 /usr/local/bin/manage_blacklist.py show")
+        info(res)
+
     def discover_devices(self, from_device):
         """
         Discover other devices on the network from a specific device.
@@ -297,10 +381,6 @@ def main():
         # Build and start network
         net.build_network()
         net.start_network()
-        
-        # Example: Auto-onboard one device for demonstration
-        info("\n*** Auto-onboarding SmartTV for demonstration...\n")
-        net.onboard_device("SmartTV")
         
         # Run interactive CLI
         net.run_cli()

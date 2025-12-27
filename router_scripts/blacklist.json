@@ -1,0 +1,22 @@
+{
+    "SmartTV": {
+        "mac": "bc:e1:43:00:00:10",
+        "block_domains": [],
+        "block_ips": []
+    },
+    "Bulb": {
+        "mac": "24:0a:c4:00:00:20",
+        "block_domains": [],
+        "block_ips": []
+    },
+    "Fridge": {
+        "mac": "00:01:02:03:04:05",
+        "block_domains": [],
+        "block_ips": []
+    },
+    "PC": {
+        "mac": "00:1b:63:00:00:40",
+        "block_domains": [],
+        "block_ips": []
+    }
+}
