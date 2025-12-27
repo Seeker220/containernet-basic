@@ -239,6 +239,61 @@ class ContainernetNetwork:
         info(f"    IP: {device_ip}\n")
         info(f"    Gateway: {ROUTER_IP}\n")
 
+        # Basic OVS Port Security
+        try:
+             # Find the switch port for this device (usually s1-ethX where X corresponds to order but we find strict name)
+             # The device connects to switch via eth1. The switch side is typically s1-eth<N>
+             # We rely on Mininet's link structure.
+             port_cmd = f"ovs-vsctl --columns=name,ofport list Interface | grep -A1 's1-eth'"
+             # This is tricky. Let's just find the port number dynamically by parsing ovs-ofctl show s1
+             
+             # Simpler: Get the interface name on the switch
+             # In Mininet, self.net.links contains link objects
+             switch_intf = None
+             for link in self.net.links:
+                 if link.intf1.node == device and link.intf2.node == self.switch:
+                     switch_intf = link.intf2.name
+                 elif link.intf2.node == device and link.intf1.node == self.switch:
+                     switch_intf = link.intf1.name
+             
+             if switch_intf:
+                  # Get OpenFlow port number
+                  port_num = subprocess.getoutput(f"ovs-vsctl get Interface {switch_intf} ofport")
+                  if port_num and port_num.isdigit():
+                       info(f"  Securing Switch Port {port_num} ({switch_intf})...\n")
+                       
+                       # 1. ALLOW valid MAC on this port
+                       # We need to ensure this jumps to our traffic interception logic (Priority 100/50). 
+                       # Since our interception logic matches "in_port=1" (Router) or "output:1" (Everything else),
+                       # We just need to PASS valid traffic to lower priorities.
+                       # BUT, if we use NORMAL, it might bypass our redirection rules if higher priority.
+                       # Wait, we want to FILTER first, then Process.
+                       # So Port Security = Highest Priority.
+                       # Valid MAC -> Resubmit to Table 0 (next priority) OR just let it fall through?
+                       # OVS doesn't "fall through" unless we use goto_table or specific logic.
+                       # Correction: If we match Py 2000, we must specify action. 
+                       # Action=NORMAL would switch normally (bypassing our PROXY redirection).
+                       # Action=resubmit(,0) would loop.
+                       
+                       # Better Strategy:
+                       # Priority 2000: Match Port + Valid MAC -> Usage: resubmit(,0) isn't right if we are in table 0.
+                       # We should DROP invalid.
+                       # Priority 2000: Match Port + INVALID MAC (How? cannot negate easily without many rules)
+                       # Standard way:
+                       # Priority 2000: Match Port + Valid MAC -> Goto Next Flow (Use 'normal' if we werent redirecting, but we are)
+                       # Since we are essentially hijacking layer 2, we can just REPLICATE the redirection rule here for valid packets.
+                       # Action: output:1 (Send to Router)
+                       
+                       cmd_allow = f"ovs-ofctl add-flow s1 priority=2000,in_port={port_num},dl_src={mac_addr},actions=output:1"
+                       subprocess.run(cmd_allow, shell=True)
+                       
+                       # 2. DROP everything else on this port
+                       cmd_drop = f"ovs-ofctl add-flow s1 priority=1500,in_port={port_num},actions=DROP"
+                       subprocess.run(cmd_drop, shell=True)
+                       info(f"  ✓ Port Security Active: {port_num} -> {mac_addr} ONLY\n")
+        except Exception as e:
+             info(f"  ⚠️ Warning: Failed to apply port security: {e}\n")
+
         # Register device with Blacklist Manager
         info(f"  Registering {device_name} with Blacklist Manager...\n")
         self.router.cmd(f"python3 /usr/local/bin/manage_blacklist.py register {device_name} {mac_addr}")

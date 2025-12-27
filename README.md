@@ -12,7 +12,12 @@ It features an intelligent router with NAT, DNS services, traffic logging, and a
 *   **Stateful LAN Proxy ("Smart Switch")**:
     *   Intercepts traffic between devices on the same LAN (ARP/IP).
     *   Enforces isolation and blacklisting rules undetectable to the endpoints (Layer 2 Transparency).
+    *   Enforces isolation and blacklisting rules undetectable to the endpoints (Layer 2 Transparency).
     *   Uses **Stateful Flow Caching** for performance (Packet 1: Check Rules -> Packet 2+: Fast Path).
+*   **Port Security**: 
+    *   Binds device MAC addresses to their physical switch ports. 
+    *   **Drops** any traffic from a port if the Source MAC does not match the registered device (prevents spoofing).
+
 # IoT Security Testbed: Use-Case "Undetectable LAN Isolation"
 
 A high-fidelity stateful network simulation using **Containernet** (Docker + Mininet). This project demonstrates a **Transparent Layer 2 Proxy** capable of effectively isolating compromised IoT devices on a LAN without their knowledge, while providing a Stateful Firewall for WAN traffic.
