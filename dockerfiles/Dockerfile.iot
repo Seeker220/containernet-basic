@@ -1,0 +1,20 @@
+FROM ubuntu:20.04
+
+# Prevent interactive prompts during package installation
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install required packages for IoT devices
+RUN apt-get update && apt-get install -y \
+    iproute2 \
+    iputils-ping \
+    curl \
+    net-tools \
+    vim \
+    procps \
+    dnsutils \
+    arp-scan \
+    arping \
+    && rm -rf /var/lib/apt/lists/*
+
+# Keep container running
+CMD ["/bin/bash", "-c", "tail -f /dev/null"]
