@@ -96,12 +96,15 @@ net.block_ip('PC', '10.0.0.187')       # PC blocks SmartTV
 ## Cleanup
 
 ```bash
-# Exit CLI
-containernet> exit
+# One-liner for clean rebuild
+sudo pkill -9 -f network_setup.py; sudo docker rm -f mn.router mn.SmartTV mn.Bulb mn.Fridge mn.PC 2>/dev/null; sudo mn -c; sudo ip link delete nat0-eth0 2>/dev/null; echo "Cleanup complete"
+```
 
-# Full cleanup
-sudo mn -c
-sudo docker rm -f $(docker ps -aq)
+Or step-by-step:
+```bash
+containernet> exit      # Exit CLI
+sudo mn -c              # Cleanup Mininet
+sudo docker rm -f $(docker ps -aq)  # Remove containers
 ```
 
 ## Documentation
