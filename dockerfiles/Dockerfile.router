@@ -18,13 +18,12 @@ RUN apt-get update && apt-get install -y \
     procps \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python packages for packet sniffing and logging
-RUN pip3 install scapy
+# Install Python packages for packet sniffing, logging, and web control panel
+RUN pip3 install scapy flask
 
 # Create log directory
 RUN mkdir -p /var/log
 
-# Copy router scripts
 # Copy router scripts
 COPY router_scripts/setup_nat.sh /usr/local/bin/setup_nat.sh
 COPY router_scripts/packet_logger.py /usr/local/bin/packet_logger.py
@@ -33,6 +32,8 @@ COPY router_scripts/apply_blacklist.py /usr/local/bin/apply_blacklist.py
 COPY router_scripts/manage_blacklist.py /usr/local/bin/manage_blacklist.py
 COPY router_scripts/transparent_proxy.py /usr/local/bin/transparent_proxy.py
 COPY router_scripts/blacklist.json /usr/local/bin/blacklist.json
+COPY router_scripts/control_panel.py /usr/local/bin/control_panel.py
+COPY router_scripts/templates /usr/local/bin/templates
 
 # Make scripts executable
 RUN chmod +x /usr/local/bin/*.sh /usr/local/bin/*.py

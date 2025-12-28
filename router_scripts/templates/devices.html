@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+
+{% block title %}Devices - Router Control Panel{% endblock %}
+
+{% block content %}
+<h1 style="margin-bottom: 2rem;">Device Management</h1>
+
+<div class="card">
+    <h2>Network Devices</h2>
+    <p style="margin-bottom: 1rem; color: #777;">
+        Manage IoT devices connected to the network. 
+        <strong>Note:</strong> Device connection/disconnection is currently managed via Mininet CLI.
+    </p>
+    
+    {% for device in devices %}
+    <div class="card" style="margin-bottom: 1rem;">
+        <h3 style="margin-bottom: 1rem;">
+            {{ device.name }}
+            <span class="status-badge status-{{ device.status }}" style="float: right;">
+                {{ device.status|upper }}
+            </span>
+        </h3>
+        
+        <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 1rem; margin-bottom: 1rem;">
+            <div>
+                <strong>IP Address:</strong> {{ device.ip }}<br>
+                <strong>MAC Address:</strong> <code>{{ device.mac }}</code>
+            </div>
+            <div>
+                <strong>Blocked Domains:</strong> {{ device.blocked_domains|length }}<br>
+                <strong>Blocked IPs:</strong> {{ device.blocked_ips|length }}
+            </div>
+        </div>
+        
+        {% if device.blocked_domains %}
+        <div style="margin-bottom: 1rem;">
+            <strong>Blocked Domains:</strong>
+            <ul style="margin-top: 0.5rem; margin-left: 1.5rem;">
+                {% for domain in device.blocked_domains %}
+                <li>
+                    {{ domain }}
+                    <button class="btn btn-danger btn-small" onclick="removeRule('{{ device.name }}', 'domain', '{{ domain }}')">Remove</button>
+                </li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+        
+        {% if device.blocked_ips %}
+        <div style="margin-bottom: 1rem;">
+            <strong>Blocked IPs:</strong>
+            <ul style="margin-top: 0.5rem; margin-left: 1.5rem;">
+                {% for ip in device.blocked_ips %}
+                <li>
+                    {{ ip }}
+                    <button class="btn btn-danger btn-small" onclick="removeRule('{{ device.name }}', 'ip', '{{ ip }}')">Remove</button>
+                </li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+        
+        <div style="margin-top: 1rem;">
+            <strong>Connection Control:</strong>
+            <p style="color: #777; font-size: 0.9rem; margin-top: 0.5rem;">
+                To connect this device, run in Mininet CLI: <code>py net.onboard_device('{{ device.name }}')</code>
+            </p>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+function removeRule(device, type, value) {
+    if (!confirm(`Remove ${type} "${value}" for ${device}?`)) {
+        return;
+    }
+    
+    fetch('/blacklist/remove', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: `device=${encodeURIComponent(device)}&type=${encodeURIComponent(type)}&value=${encodeURIComponent(value)}`
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.success) {
+            alert(data.message);
+            location.reload();
+        } else {
+            alert('Error: ' + data.message);
+        }
+    })
+    .catch(error => {
+        alert('Error: ' + error);
+    });
+}
+</script>
+{% endblock %}

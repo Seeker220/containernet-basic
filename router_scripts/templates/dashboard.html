@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+
+{% block title %}Dashboard - Router Control Panel{% endblock %}
+
+{% block content %}
+<h1 style="margin-bottom: 2rem;">Network Dashboard</h1>
+
+<div class="grid">
+    <div class="stat-card">
+        <h3>{{ devices|selectattr('status', 'equalto', 'connected')|list|length }}</h3>
+        <p>Connected Devices</p>
+    </div>
+    <div class="stat-card">
+        <h3>{{ devices|sum(attribute='blocked_domains') }}</h3>
+        <p>Blocked Domains</p>
+    </div>
+    <div class="stat-card">
+        <h3>{{ devices|sum(attribute='blocked_ips') }}</h3>
+        <p>Blocked IPs</p>
+    </div>
+    <div class="stat-card">
+        <h3>{{ devices|length }}</h3>
+        <p>Total Devices</p>
+    </div>
+</div>
+
+<div class="card">
+    <h2>Device Status</h2>
+    <table>
+        <thead>
+            <tr>
+                <th>Device</th>
+                <th>IP Address</th>
+                <th>MAC Address</th>
+                <th>Status</th>
+                <th>Blocked Domains</th>
+                <th>Blocked IPs</th>
+                <th>Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for device in devices %}
+            <tr>
+                <td><strong>{{ device.name }}</strong></td>
+                <td>{{ device.ip }}</td>
+                <td><code>{{ device.mac }}</code></td>
+                <td>
+                    <span class="status-badge status-{{ device.status }}">
+                        {{ device.status|upper }}
+                    </span>
+                </td>
+                <td>{{ device.blocked_domains }}</td>
+                <td>{{ device.blocked_ips }}</td>
+                <td>
+                    <a href="{{ url_for('devices') }}" class="btn btn-primary btn-small">Manage</a>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<div class="card">
+    <h2>Quick Actions</h2>
+    <p style="margin-bottom: 1rem;">Manage your network from these shortcuts:</p>
+    <a href="{{ url_for('devices') }}" class="btn btn-primary">Manage Devices</a>
+    <a href="{{ url_for('blacklist') }}" class="btn btn-danger">Configure Blacklist</a>
+    <a href="{{ url_for('logs') }}" class="btn btn-success">View Logs</a>
+</div>
+{% endblock %}

@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+
+{% block title %}Blacklist - Router Control Panel{% endblock %}
+
+{% block content %}
+<h1 style="margin-bottom: 2rem;">Blacklist Management</h1>
+
+<div class="card">
+    <h2>Add New Block Rule</h2>
+    <form method="POST" action="{{ url_for('add_blacklist_rule') }}">
+        <div style="display: grid; grid-template-columns: 1fr 1fr 2fr auto; gap: 1rem; align-items: end;">
+            <div class="form-group" style="margin-bottom: 0;">
+                <label for="device">Device</label>
+                <select id="device" name="device" required>
+                    <option value="">Select Device</option>
+                    {% for device in devices %}
+                    <option value="{{ device }}">{{ device }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            
+            <div class="form-group" style="margin-bottom: 0;">
+                <label for="type">Type</label>
+                <select id="type" name="type" required>
+                    <option value="domain">Domain</option>
+                    <option value="ip">IP Address</option>
+                </select>
+            </div>
+            
+            <div class="form-group" style="margin-bottom: 0;">
+                <label for="value">Value</label>
+                <input type="text" id="value" name="value" placeholder="e.g., netflix.com or 1.1.1.1" required>
+            </div>
+            
+            <div>
+                <button type="submit" class="btn btn-danger">Block</button>
+            </div>
+        </div>
+    </form>
+</div>
+
+<div class="card">
+    <h2>Current Blacklist Rules</h2>
+    
+    {% if blacklist_data %}
+        {% for device_name, device_data in blacklist_data.items() %}
+        <div style="margin-bottom: 2rem;">
+            <h3 style="color: #2c3e50; margin-bottom: 1rem;">
+                {{ device_name }}
+                <span style="font-size: 0.8rem; color: #777; font-weight: normal;">
+                    ({{ device_data.mac }})
+                </span>
+            </h3>
+            
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+                <div>
+                    <h4 style="color: #555; margin-bottom: 0.5rem;">Blocked Domains</h4>
+                    {% if device_data.block_domains %}
+                    <table style="margin-bottom: 0;">
+                        <thead>
+                            <tr>
+                                <th>Domain</th>
+                                <th style="width: 100px;">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for domain in device_data.block_domains %}
+                            <tr>
+                                <td>{{ domain }}</td>
+                                <td>
+                                    <button class="btn btn-danger btn-small" onclick="removeRule('{{ device_name }}', 'domain', '{{ domain }}')">
+                                        Remove
+                                    </button>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                    {% else %}
+                    <p style="color: #999; font-style: italic;">No blocked domains</p>
+                    {% endif %}
+                </div>
+                
+                <div>
+                    <h4 style="color: #555; margin-bottom: 0.5rem;">Blocked IPs</h4>
+                    {% if device_data.block_ips %}
+                    <table style="margin-bottom: 0;">
+                        <thead>
+                            <tr>
+                                <th>IP Address</th>
+                                <th style="width: 100px;">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for ip in device_data.block_ips %}
+                            <tr>
+                                <td>{{ ip }}</td>
+                                <td>
+                                    <button class="btn btn-danger btn-small" onclick="removeRule('{{ device_name }}', 'ip', '{{ ip }}')">
+                                        Remove
+                                    </button>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                    {% else %}
+                    <p style="color: #999; font-style: italic;">No blocked IPs</p>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+        
+        {% if not loop.last %}
+        <hr style="border: none; border-top: 1px solid #e0e0e0; margin: 1.5rem 0;">
+        {% endif %}
+        {% endfor %}
+    {% else %}
+        <p style="color: #999; font-style: italic;">No devices registered yet.</p>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+function removeRule(device, type, value) {
+    if (!confirm(`Remove ${type} "${value}" for ${device}?`)) {
+        return;
+    }
+    
+    fetch('/blacklist/remove', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: `device=${encodeURIComponent(device)}&type=${encodeURIComponent(type)}&value=${encodeURIComponent(value)}`
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.success) {
+            alert(data.message);
+            location.reload();
+        } else {
+            alert('Error: ' + data.message);
+        }
+    })
+    .catch(error => {
+        alert('Error: ' + error);
+    });
+}
+</script>
+{% endblock %}

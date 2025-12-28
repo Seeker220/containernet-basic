@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+
+{% block title %}Logs - Router Control Panel{% endblock %}
+
+{% block content %}
+<h1 style="margin-bottom: 2rem;">Router Logs</h1>
+
+<div class="card">
+    <h2>Log Filter</h2>
+    <form method="GET" style="display: flex; gap: 1rem; align-items: end;">
+        <div class="form-group" style="margin-bottom: 0; flex: 1;">
+            <label for="type">Log Type</label>
+            <select id="type" name="type">
+                <option value="all" {% if log_type == 'all' %}selected{% endif %}>All Logs</option>
+                <option value="blacklist" {% if log_type == 'blacklist' %}selected{% endif %}>Blacklist Events</option>
+                <option value="dns" {% if log_type == 'dns' %}selected{% endif %}>DNS Queries</option>
+                <option value="traffic" {% if log_type == 'traffic' %}selected{% endif %}>Traffic</option>
+            </select>
+        </div>
+        
+        <div class="form-group" style="margin-bottom: 0; flex: 1;">
+            <label for="limit">Lines</label>
+            <select id="limit" name="limit">
+                <option value="50">50</option>
+                <option value="100" selected>100</option>
+                <option value="200">200</option>
+                <option value="500">500</option>
+            </select>
+        </div>
+        
+        <div>
+            <button type="submit" class="btn btn-primary">Filter</button>
+            <button type="button" class="btn btn-success" onclick="location.reload()">Refresh</button>
+        </div>
+    </form>
+</div>
+
+<div class="card">
+    <h2>Log Entries</h2>
+    
+    {% if logs %}
+    <div style="background: #1e1e1e; color: #d4d4d4; padding: 1rem; border-radius: 4px; font-family: 'Courier New', monospace; font-size: 0.85rem; max-height: 600px; overflow-y: auto;">
+        {% for log in logs %}
+        <div style="padding: 0.25rem 0; border-bottom: 1px solid #333;">
+            <span style="color: {% if log.type == 'blacklist' %}#f48771{% elif log.type == 'dns' %}#4ec9b0{% elif log.type == 'traffic' %}#dcdcaa{% else %}#d4d4d4{% endif %}; font-weight: bold;">
+                [{{ log.type|upper }}]
+            </span>
+            {{ log.message }}
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p style="color: #999; font-style: italic;">No logs available.</p>
+    {% endif %}
+</div>
+
+<div class="card">
+    <h2>Log Information</h2>
+    <p style="margin-bottom: 1rem;">The router maintains several log files:</p>
+    <ul style="margin-left: 1.5rem;">
+        <li><strong>Blacklist Events:</strong> Records when domains or IPs are blocked</li>
+        <li><strong>DNS Queries:</strong> Logs all DNS resolution requests from devices</li>
+        <li><strong>Traffic:</strong> General network traffic metadata</li>
+    </ul>
+    
+    <p style="margin-top: 1rem; color: #777;">
+        Logs are automatically rotated and stored in <code>/var/log/</code> on the router.
+    </p>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+// Auto-refresh every 30 seconds
+setTimeout(function() {
+    location.reload();
+}, 30000);
+</script>
+{% endblock %}

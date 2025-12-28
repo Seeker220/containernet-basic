@@ -129,6 +129,7 @@ class ContainernetNetwork:
         
         info("\n*** Network is ready!\n")
         info("*** Router IP: %s\n" % ROUTER_IP)
+        info("*** Web Control Panel: http://%s:8080 (password: admin)\n" % ROUTER_IP)
         info("*** Available devices: %s\n" % list(self.devices.keys()))
         info("*** Use onboard_device('<device_name>') to connect a device\n")
         
@@ -156,6 +157,9 @@ class ContainernetNetwork:
         info("  Starting Transparent Proxy (LAN Isolation)...\n")
         self.router.cmd("python3 /usr/local/bin/transparent_proxy.py > /var/log/transparent_proxy.out 2>&1 &")
         
+        info("  Starting Web Control Panel on port 8080...\n")
+        self.router.cmd("cd /usr/local/bin && python3 /usr/local/bin/control_panel.py > /var/log/control_panel.out 2>&1 &")
+        
         # Verify Services
         info("  Verifying services...\n")
         time.sleep(2)
@@ -173,6 +177,21 @@ class ContainernetNetwork:
             
         if retry_count == 5:
             info("  ⚠️ WARNING: DNS Proxy might not be running. check /var/log/dns_proxy.out\n")
+        
+        # Check if Control Panel is listening on port 8080
+        retry_count = 0
+        while retry_count < 5:
+            check = self.router.cmd("netstat -tuln | grep :8080")
+            if ":8080" in check:
+                info("  ✓ Web Control Panel active on http://10.0.0.1:8080\n")
+                info("  ✓ Default password: 'admin' (set CONTROL_PANEL_PASSWORD env var to change)\n")
+                break
+            info("  . Waiting for Control Panel...\n")
+            time.sleep(1)
+            retry_count += 1
+            
+        if retry_count == 5:
+            info("  ⚠️ WARNING: Control Panel might not be running. check /var/log/control_panel.out\n")
         
     def onboard_device(self, device_name):
         """
