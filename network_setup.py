@@ -235,8 +235,13 @@ class ContainernetNetwork:
         
         time.sleep(1)
         
+        # Get the actual DHCP-assigned IP for display
+        actual_ip = device.cmd("ip -4 addr show eth1 | grep -oP 'inet \\K[\\d.]+'").strip()
+        if not actual_ip:
+            actual_ip = device_ip  # Fallback to static mapping
+        
         info(f"*** {device_name} onboarded successfully!\n")
-        info(f"    IP: {device_ip}\n")
+        info(f"    IP: {actual_ip}\n")
         info(f"    Gateway: {ROUTER_IP}\n")
 
         # Basic OVS Port Security
