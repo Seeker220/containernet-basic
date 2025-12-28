@@ -24,9 +24,14 @@ CACHE_LOCK = threading.Lock()
 # Logging
 logging.basicConfig(
     filename='/var/log/transparent_proxy.log',
-    level=logging.INFO,
-    format='%(asctime)s - %(message)s'
+    level=logging.DEBUG,  # Changed to DEBUG for investigation
+    format='%(asctime)s - %(levelname)s - %(message)s'
 )
+
+# Also print to console for real-time debugging
+console = logging.StreamHandler()
+console.setLevel(logging.DEBUG)
+logging.getLogger('').addHandler(console)
 
 def log_encounter(message):
     """Log security encounters to the unified user-facing log."""
@@ -165,13 +170,16 @@ def handle_arp_request(pkt):
         log_encounter(msg)
         return # DROP (Stealth)
     
-    # 3. Security Check Passed: Synthesize Reply
+    # 3. Security Check Passed: Synthesize Reply (VIRTUAL ARP - Stealth)
+    # We reply with the REAL device MAC from dnsmasq.leases.
+    # OVS mod_dl_dst rewrites dst_MAC to Router MAC for interception.
+    # This makes arp-scan show correct MACs = stealth.
     reply = Ether(dst=src_mac, src=target_mac) / \
             ARP(op=2, 
                 hwsrc=target_mac, psrc=target_ip, 
                 hwdst=src_mac, pdst=arp.psrc)
                 
-    logging.info(f"ARP SYNTHETIC REPLY: {target_ip} is at {target_mac} (to {src_mac})")
+    logging.info(f"ARP SYNTHETIC REPLY: {target_ip} is at {target_mac} (to {src_mac}) [STEALTH]")
     send_packet_safely(reply)
 
 
@@ -205,12 +213,19 @@ def packet_handler(pkt):
         # Debug: Trace WAN packet
         # logging.info(f"WAN CHECK: {src_mac} -> {target_ip} Device={device_name} Rules={rules is not None}")
         
-        if rules and target_ip in rules.get("block_ips", []):
+        # If rules and target_ip in rules.get("block_ips", []):
              # Detected traffic that WILL be dropped by IPTables
-             msg = f"[WAN-BLOCK] {device_name or src_mac} tried to access {target_ip}"
-             logging.info(msg)
-             log_encounter(msg)
-        return # Let Kernel Handle It
+        #     msg = f"[WAN-BLOCK] {device_name or src_mac} tried to access {target_ip}"
+        #     logging.info(msg)
+        #     log_encounter(msg)
+        
+        # Decide who handles the packet:
+        # 1. LAN->WAN (e.g. 8.8.8.8): Kernel MUST handle for NAT/Masquerade.
+        # 2. WAN->LAN (e.g. 10.0.0.40): Kernel fails (Hairpin drop). Proxy MUST forward.
+        if target_ip.startswith("10.0.0.") and target_ip != "10.0.0.1":
+            pass # Fall through to Forwarding Logic
+        else:
+            return # Let Kernel Handle LAN->WAN (NAT)
 
     # 2. Ignore Forwarded Router Traffic
     if src_mac == ROUTER_MAC:
@@ -227,7 +242,22 @@ def packet_handler(pkt):
 
     # 4. LAN IP Traffic (Stateful)
     if pkt.haslayer(IP):
+        src_ip = pkt[IP].src
         target_ip = pkt[IP].dst
+        
+        # DEBUG: Log what we're processing
+        is_wan_reply = not src_ip.startswith("10.0.0.")
+        is_lan_dst = target_ip.startswith("10.0.0.")
+        logging.debug(f"  → LAN-IP: {src_ip}→{target_ip} WAN_reply={is_wan_reply} LAN_dst={is_lan_dst}")
+        
+        # WAN reply handling: Previously, proxy would forward these causing duplicates
+        # because kernel ALSO forwards. Now we SKIP and let kernel be the sole forwarder.
+        if is_wan_reply:
+            if is_lan_dst:
+                logging.debug(f"    → SKIP (WAN→LAN) Kernel handles forwarding")
+            else:
+                logging.debug(f"    → SKIP (WAN→non-LAN)")
+            return
         
         # Smart Cache Check
         check_config_update()
@@ -235,8 +265,16 @@ def packet_handler(pkt):
         
         if cache_key in FLOW_CACHE:
             if FLOW_CACHE[cache_key]:
+                 logging.debug(f"    → BLOCKED (cached)")
                  return # BLOCK (Cached)
             else:
+                 # Cached ALLOW - must still rewrite MACs for LAN forwarding
+                 arp_table = load_arp_table()
+                 real_dst_mac = arp_table.get(target_ip)
+                 if real_dst_mac:
+                     pkt[Ether].dst = real_dst_mac
+                     pkt[Ether].src = ROUTER_MAC
+                 logging.debug(f"    → FORWARD (cached) dst_mac={real_dst_mac}")
                  send_packet_safely(pkt)
                  return
         
@@ -254,6 +292,16 @@ def packet_handler(pkt):
             log_encounter(msg)
             return # DROP
         else:
+            # LAN-to-LAN forwarding: OVS rewrote dst_MAC to Router MAC for interception
+            # We must rewrite it back to the real device MAC before forwarding
+            arp_table = load_arp_table()
+            real_dst_mac = arp_table.get(target_ip)
+            if real_dst_mac:
+                pkt[Ether].dst = real_dst_mac
+                pkt[Ether].src = ROUTER_MAC  # Source should be router for proper switch learning
+                logging.debug(f"    → FORWARD (LAN→LAN) dst_mac={real_dst_mac}")
+            else:
+                logging.warning(f"    → FORWARD (LAN→LAN) Unknown MAC for {target_ip}")
             send_packet_safely(pkt)
 
 def main():
@@ -270,7 +318,13 @@ def main():
     # Initialize timestamp
     check_config_update()
     
-    sniff(iface=ROUTER_INTERFACE, prn=packet_handler, store=0)
+    # BPF Filter to only capture packets destined to us (or broadcast)
+    # This ignores packets WE send (src=us) and packets Kernel sends (src=us)
+    # reducing load by ~66% and preventing buffer overflows
+    bpf_filter = f"ether dst {ROUTER_MAC} or ether broadcast"
+    logging.info(f"Sniffing with BPF Filter: {bpf_filter}")
+    
+    sniff(iface=ROUTER_INTERFACE, prn=packet_handler, filter=bpf_filter, store=0)
 
 if __name__ == "__main__":
     main()

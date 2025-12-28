@@ -284,13 +284,23 @@ class ContainernetNetwork:
                        # Since we are essentially hijacking layer 2, we can just REPLICATE the redirection rule here for valid packets.
                        # Action: output:1 (Send to Router)
                        
-                       cmd_allow = f"ovs-ofctl add-flow s1 priority=2000,in_port={port_num},dl_src={mac_addr},actions=output:1"
+                       # 1. INGRESS: Device -> Router (anti-spoofing + MAC rewrite for stealth ARP)
+                       # Get the Router's actual interface MAC from inside the container
+                       router_mac = self.router.cmd("cat /sys/class/net/router-eth0/address").strip()
+                       # Rewrite dst_MAC to Router MAC so kernel processes it and proxy intercepts it
+                       # This enables stealth ARP (devices see real MACs) while still intercepting traffic
+                       cmd_allow = f"ovs-ofctl add-flow s1 priority=2000,in_port={port_num},dl_src={mac_addr},actions=mod_dl_dst:{router_mac},output:1"
                        subprocess.run(cmd_allow, shell=True)
                        
-                       # 2. DROP everything else on this port
-                       cmd_drop = f"ovs-ofctl add-flow s1 priority=1500,in_port={port_num},actions=DROP"
+                       # 2. EGRESS: Router -> Device (return traffic)
+                       # Required because explicit output:1 above bypasses MAC learning
+                       cmd_egress = f"ovs-ofctl add-flow s1 priority=1500,in_port=1,dl_dst={mac_addr},actions=output:{port_num}"
+                       subprocess.run(cmd_egress, shell=True)
+                       
+                       # 3. DROP spoofed traffic from this port (lower priority than egress)
+                       cmd_drop = f"ovs-ofctl add-flow s1 priority=500,in_port={port_num},actions=DROP"
                        subprocess.run(cmd_drop, shell=True)
-                       info(f"  ✓ Port Security Active: {port_num} -> {mac_addr} ONLY\n")
+                       info(f"  ✓ Port Security Active: {port_num} <-> {mac_addr}\n")
         except Exception as e:
              info(f"  ⚠️ Warning: Failed to apply port security: {e}\n")
 
@@ -449,18 +459,29 @@ class ContainernetNetwork:
         # STEALTH MODE:
         # 1. ARP passes normally (Priority 100). Devices see real MACs.
         # 2. Router traffic passes normally (Priority 100).
-        # 2. Return Traffic (Router -> Switch): FLOOD to bypass MAC Learning Loop
-        # We must FLOOD because if we use NORMAL, the switch might learn MACs on Port 1
-        # and send traffic back to the router (Loop), since the Proxy masquerades as the host.
-        cmd1 = "ovs-ofctl add-flow s1 priority=100,in_port=1,actions=FLOOD"
+        # 2. Return Traffic (Router -> Switch): NORMAL (Learning Switch)
+        # We use NORMAL instead of FLOOD because we have implemented Source MAC Rewriting
+        # in the proxy, so the switch learns the correct MACs (Router on Port 1).
+        # This prevents duplicates caused by flooding.
+        cmd1 = "ovs-ofctl add-flow s1 priority=100,in_port=1,actions=NORMAL"
         info(f"  {cmd1}\n")
         subprocess.run(cmd1, shell=True)
         
+        # NAT Egress Rule: Router → NAT (required because MAC learning is bypassed)
+        # Get NAT MAC and add explicit forwarding rule
+        nat_mac = subprocess.getoutput("cat /sys/class/net/nat0-eth0/address 2>/dev/null").strip()
+        if nat_mac:
+            cmd_nat = f"ovs-ofctl add-flow s1 priority=1500,in_port=1,dl_dst={nat_mac},actions=output:2"
+            info(f"  {cmd_nat}\n")
+            subprocess.run(cmd_nat, shell=True)
+        
         # Rule 2: Redirect ALL other traffic to Router (Interception Layer)
-        # Defines the "Black Hole" that sucks everything to the Router Proxy
-        cmd2 = "ovs-ofctl add-flow s1 priority=50,actions=output:1"
-        info(f"  {cmd2}\n")
-        subprocess.run(cmd2, shell=True)
+        # REMOVED: This "Black Hole" rule drops traffic destined for other devices 
+        # (e.g. if ARP poisoning loses the race) because our BPF filter rejects non-Router destinations.
+        # We rely on ARP Poisoning and NORMAL switching instead.
+        # cmd2 = "ovs-ofctl add-flow s1 priority=50,actions=output:1"
+        # info(f"  {cmd2}\n")
+        # subprocess.run(cmd2, shell=True)
     
     def stop_network(self):
         """Stop and cleanup the network."""
