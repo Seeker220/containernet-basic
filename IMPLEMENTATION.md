@@ -1,299 +1,272 @@
-# Implementation Summary
+# Implementation Details
 
 ## Overview
 
-This repository contains a complete Containernet-based virtualized network environment with an intelligent router and IoT devices. The implementation fulfills all requirements specified in the problem statement and technical documentation (todo.md).
+This project implements a **Stealth IoT Security Gateway** using Containernet. The router provides transparent LAN interception, per-device blacklisting, and full internet connectivity - all undetectable to the devices on the network.
 
-## What Was Implemented
-
-### 1. Network Architecture
+## Architecture
 
 ```
                     Internet (Host WAN)
-                           |
-                           | NAT
-                           |
+                           │
+                           │ NAT
+                           │
     [NAT Bridge] ─────── [Switch s1] ────── [Controller c0]
-     10.0.0.254             |
-                            |
-                        [Router]
-                       10.0.0.1
-                  (NAT, DNS, Logging)
-                            |
+     10.0.0.254             │
+                            │
+                      ┌─────┴─────┐
+                      │  Router   │
+                      │ 10.0.0.1  │
+                      │           │
+                      │ Services: │
+                      │ • NAT     │
+                      │ • DNS     │
+                      │ • DHCP    │
+                      │ • Proxy   │
+                      └─────┬─────┘
+                            │
         ┌───────────────────┼───────────────────┬────────────┐
-        |                   |                   |            |
+        │                   │                   │            │
     [SmartTV]           [Bulb]             [Fridge]       [PC]
-    10.0.0.10          10.0.0.20           10.0.0.30    10.0.0.40
+   DHCP Assigned      DHCP Assigned       DHCP Assigned  DHCP Assigned
 ```
 
-### 2. Containers Created
+## Key Features
 
-#### Router Container
-- **Base Image**: Ubuntu 20.04
-- **IP Address**: 10.0.0.1/24
-- **Role**: Gateway for all IoT devices
-- **Services**:
-  - NAT masquerading (iptables)
-  - IP forwarding (sysctl)
-  - DNS forwarding (dnsmasq)
-  - Packet logging (Scapy)
-- **Logs**:
-  - `/var/log/onboarding.log` - ARP/DHCP activity
-  - `/var/log/dnsmasq.log` - DNS queries
-- **Tools**: iptables, dnsmasq, python3, scapy, tcpdump, net-tools
+### 1. Stealth ARP (Virtual ARP)
 
-#### IoT Device Containers
-- **SmartTV**: 10.0.0.10
-- **Bulb**: 10.0.0.20
-- **Fridge**: 10.0.0.30
-- **PC**: 10.0.0.40
-- **Base Image**: Ubuntu 20.04
-- **Tools**: iproute2, ping, curl, net-tools, dnsutils, arp-scan, arping
+The router intercepts ARP requests and replies with **real device MACs** (from dnsmasq.leases), making the network appear normal to tools like `arp-scan`.
 
-### 3. Dynamic Onboarding System
+**How it works:**
+1. Device sends ARP broadcast: "Who has 10.0.0.x?"
+2. Proxy intercepts the broadcast (via OVS)
+3. Proxy looks up real MAC from `/var/lib/misc/dnsmasq.leases`
+4. Proxy replies with the **real** device MAC
+5. OVS rewrites dst_MAC to Router MAC for interception
 
-Implemented `onboard_device(device_name)` function that:
+**Result:** `arp-scan` shows real vendor MACs, but traffic still goes through router.
 
-1. **Links device to switch** - Creates network connection while running
-2. **Assigns static IP** - Configures device with predetermined IP address
-3. **Sets default gateway** - Points to router (10.0.0.1)
-4. **Configures DNS** - Sets router as primary DNS, 8.8.8.8 as fallback
-5. **Announces presence** - Sends ARP packets to router
-6. **Verifies connectivity** - Tests connection to router
+### 2. LAN Interception (OVS + mod_dl_dst)
 
-Example usage:
+All device traffic is redirected to the router using OpenFlow rules:
+
+```bash
+# Device → Router (with MAC rewrite)
+priority=2000,in_port={port},dl_src={mac},actions=mod_dl_dst:{router_mac},output:1
+
+# Router → Device (explicit egress)
+priority=1500,in_port=1,dl_dst={mac},actions=output:{port}
+
+# Fallback (for router-originated traffic)
+priority=100,in_port=1,actions=NORMAL
+```
+
+The `mod_dl_dst` action rewrites the destination MAC to the router's MAC, ensuring the kernel processes it for the transparent proxy to intercept.
+
+### 3. Transparent Proxy
+
+The proxy (`transparent_proxy.py`) runs on the router and handles:
+
+| Traffic Type | Action |
+|--------------|--------|
+| **ARP Requests** | Synthetic reply with real MAC (or DROP if blocked) |
+| **LAN → WAN** | Let kernel handle NAT |
+| **WAN → LAN** | Kernel forwards (OVS delivers) |
+| **LAN → LAN** | Proxy forwards (kernel blocked by iptables) |
+
+### 4. Per-Device Blacklisting
+
+Block specific IPs for individual devices:
+
 ```python
-mininet> py net.onboard_device('Bulb')
-mininet> py net.onboard_device('Fridge')
-mininet> py net.onboard_device('PC')
+# Block PC from SmartTV's view
+net.block_ip('SmartTV', '10.0.0.160')
+
+# Result:
+# - SmartTV's arp-scan won't show PC
+# - SmartTV can't ping PC (can't ARP for it)
+# - PC can still see SmartTV in ARP
+# - PC's traffic to SmartTV is forwarded, but SmartTV can't reply
 ```
 
-### 4. Router Services
+**Blocking Logic:**
+1. **ARP Blocking**: Proxy ignores ARP requests from device to blocked IP
+2. **IP Blocking**: Proxy drops IP packets from device to blocked IP
+3. **Logging**: All block events logged to `/var/log/blacklist_encounters.log`
 
-#### NAT Masquerading
-- Enables internet access from all containers
-- Uses iptables POSTROUTING MASQUERADE
-- IP forwarding enabled via sysctl
-- Script: `router_scripts/setup_nat.sh`
+### 5. Port Security
 
-#### DNS Forwarding
-- dnsmasq listening on 10.0.0.1
-- Forwards queries to 8.8.8.8 and 8.8.4.4
-- Logs all DNS queries
-- Allows devices to resolve domain names
+Each device's MAC is bound to its switch port:
 
-#### Packet Logging
-- Python script using Scapy
-- Monitors ARP and DHCP packets
-- Logs MAC addresses, IP addresses, timestamps
-- Runs continuously in background
-- Script: `router_scripts/packet_logger.py`
-
-### 5. Internet Connectivity
-
-All devices can access the internet through:
-```
-Device → Router (NAT) → NAT Bridge → Host WAN → Internet
-```
-
-Verified with:
-- Ping to external IPs (8.8.8.8)
-- DNS resolution (google.com)
-- HTTP/HTTPS access (curl)
-
-### 6. Device Discovery
-
-Multiple methods implemented:
-
-#### ARP Table Viewing
 ```bash
-mininet> SmartTV arp -a
+# Only allow registered MAC from this port
+priority=2000,in_port={port},dl_src={mac},actions=...
+
+# Drop all other traffic from this port
+priority=500,in_port={port},actions=DROP
 ```
 
-#### Automated Discovery
-```python
-mininet> py net.discover_devices('SmartTV')
-```
+## Implementation Details
 
-#### Manual Scanning
+### OVS Flow Rules
+
+| Priority | Match | Action | Purpose |
+|----------|-------|--------|---------|
+| 2000 | `in_port=X,dl_src=MAC` | `mod_dl_dst:ROUTER,output:1` | Device→Router with MAC rewrite |
+| 1500 | `in_port=1,dl_dst=MAC` | `output:X` | Router→Device (explicit) |
+| 1500 | `in_port=1,dl_dst=NAT_MAC` | `output:2` | Router→NAT |
+| 500 | `in_port=X` | `DROP` | Port security (deny spoofing) |
+| 100 | `in_port=1` | `NORMAL` | Router→Any (fallback) |
+
+### iptables Rules (setup_nat.sh)
+
 ```bash
-mininet> SmartTV for i in {1..254}; do ping -c 1 -W 1 10.0.0.$i; done
+# Enable IP forwarding
+sysctl -w net.ipv4.ip_forward=1
+
+# NAT for WAN access
+iptables -t nat -A POSTROUTING -o router-eth0 -j MASQUERADE
+
+# Block ICMP redirects (confusing in this topology)
+iptables -A OUTPUT -p icmp --icmp-type redirect -j DROP
+
+# Allow traffic to NAT gateway (must be before LAN DROP)
+iptables -A FORWARD -i router-eth0 -o router-eth0 -d 10.0.0.254 -j ACCEPT
+
+# Block kernel LAN→LAN forwarding (proxy handles it)
+iptables -A FORWARD -i router-eth0 -o router-eth0 -s 10.0.0.0/24 -d 10.0.0.0/24 -j DROP
 ```
 
-#### Using arp-scan
-```bash
-# In xterm
-root@SmartTV# arp-scan --interface=eth0 --localnet
+### Transparent Proxy Flow
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                     transparent_proxy.py                         │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                  │
+│  1. Packet arrives (BPF filter: dst=ROUTER_MAC or broadcast)    │
+│                              │                                   │
+│                              ▼                                   │
+│  2. Is it ARP?  ──Yes──→  Check blacklist for (src_mac, target) │
+│        │                       │                                 │
+│        │               Blocked? → Log & DROP                     │
+│        │                       │                                 │
+│        │               Allowed? → Synthetic reply (real MAC)     │
+│        │                                                         │
+│        No                                                        │
+│        │                                                         │
+│        ▼                                                         │
+│  3. Is it IP?                                                    │
+│        │                                                         │
+│        ├── LAN→WAN? → Return (kernel NAT)                        │
+│        │                                                         │
+│        ├── WAN→LAN? → Return (kernel forwards)                   │
+│        │                                                         │
+│        └── LAN→LAN? → Check blacklist                            │
+│                            │                                     │
+│                    Blocked? → Log & DROP                         │
+│                            │                                     │
+│                    Allowed? → Rewrite dst_MAC → Forward          │
+│                                                                  │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
-### 7. Router Features
-
-All standard router features implemented:
-
-- ✅ **Default Gateway** - Routes traffic from devices to internet
-- ✅ **NAT** - Network Address Translation for internet access
-- ✅ **DNS Resolution** - Local DNS server with upstream forwarding
-- ✅ **DHCP Logging** - Tracks device connections (though using static IPs)
-- ✅ **ARP Logging** - Tracks MAC addresses and IP assignments
-- ✅ **IP Forwarding** - Routes packets between interfaces
-- ✅ **Packet Filtering** - iptables rules for security
-- ✅ **Traffic Logging** - Comprehensive packet logging
-
-### 8. Testing Capabilities
-
-#### Automated Testing Functions
-
-1. **`net.test_device_connectivity(device_name)`**
-   - Tests router connectivity
-   - Tests DNS resolution
-   - Tests internet connectivity
-   - Tests HTTP access
-
-2. **`net.show_router_logs()`**
-   - Displays onboarding logs
-   - Displays DNS query logs
-
-3. **`net.discover_devices(device_name)`**
-   - Shows ARP table
-   - Performs network scan
-   - Lists alive hosts
-
-#### Manual Testing
-- Comprehensive test guide in TESTING.md
-- Detailed test sequence in TEST_SEQUENCE.sh
-- All tests validated and documented
-
-### 9. Documentation
-
-Complete documentation provided:
-
-1. **README.md** - Project overview, architecture, features
-2. **TESTING.md** - Comprehensive testing guide (9,400+ characters)
-3. **TEST_SEQUENCE.sh** - Step-by-step test sequence with expected outputs
-4. **QUICKSTART.md** - Quick start guide for immediate use
-5. **VERIFICATION.md** - Requirements verification checklist
-6. **todo.md** - Technical requirements (provided)
-
-### 10. Helper Scripts
-
-1. **run_network.sh** - Start the network with validation
-2. **validate_setup.sh** - Check environment prerequisites
-3. **router_scripts/setup_nat.sh** - Configure NAT on router
-4. **router_scripts/packet_logger.py** - Log network activity
-
-## Files Created
+## File Structure
 
 ```
 containernet-basic/
-├── dockerfiles/
-│   ├── Dockerfile.router        # Router container definition
-│   └── Dockerfile.iot            # IoT device container definition
-├── router_scripts/
-│   ├── setup_nat.sh              # NAT configuration script
-│   └── packet_logger.py          # Packet logging with Scapy
-├── network_setup.py              # Main Containernet script (10,500+ lines)
-├── run_network.sh                # Helper to start network
-├── validate_setup.sh             # Environment validation
-├── TESTING.md                    # Testing guide
-├── TEST_SEQUENCE.sh              # Detailed test sequence
-├── QUICKSTART.md                 # Quick start guide
-├── VERIFICATION.md               # Requirements checklist
-├── README.md                     # Project documentation
-├── .gitignore                    # Git ignore file
-└── todo.md                       # Technical requirements (given)
+├── network_setup.py              # Main Containernet script
+├── Dockerfile.router             # Router container
+├── Dockerfile.iot                # IoT device container
+└── router_scripts/
+    ├── setup_nat.sh              # NAT/iptables configuration
+    ├── transparent_proxy.py      # Stealth LAN proxy
+    ├── dns_proxy.py              # DNS blacklist proxy
+    ├── manage_blacklist.py       # Blacklist management CLI
+    ├── apply_blacklist.py        # Apply iptables rules
+    ├── packet_logger.py          # ARP/DHCP logging
+    └── blacklist.json            # Per-device rules
 ```
 
-## Key Features Demonstrated
+## Usage
 
-### Dynamic Onboarding
-- Devices start disconnected from network
-- Can be connected at runtime via Python function
-- IP configuration automated
-- Connectivity verified automatically
+### Start Network
+```bash
+sudo python3 network_setup.py
+```
 
-### Full Internet Access
-- All devices can reach external internet
-- NAT properly configured
-- DNS resolution working
-- HTTP/HTTPS access functional
+### Onboard Devices
+```bash
+containernet> py net.onboard_device('SmartTV')
+containernet> py net.onboard_device('PC')
+```
 
-### Router Intelligence
-- Logs all ARP packets with timestamps
-- Logs all DHCP activity (though using static IPs)
-- Tracks MAC addresses
-- Provides DNS forwarding
-- Full iptables NAT support
+### Test Connectivity
+```bash
+containernet> PC ping -c 3 8.8.8.8           # WAN
+containernet> PC ping -c 3 10.0.0.187        # LAN (SmartTV)
+containernet> PC arp-scan --interface=eth1 --localnet  # Discovery
+```
 
-### Device Communication
-- Devices can communicate with each other
-- ARP tables maintained
-- Network discovery tools available
-- Ping, curl, and other tools functional
+### Block/Unblock IPs
+```bash
+containernet> py net.block_ip('SmartTV', '10.0.0.160')    # Block PC from SmartTV
+containernet> py net.unblock_ip('SmartTV', '10.0.0.160')  # Unblock
+containernet> py net.show_blacklist()                      # View rules
+```
 
-## Testing Status
+### View Logs
+```bash
+containernet> py net.show_router_logs()
+containernet> router cat /var/log/blacklist_encounters.log
+containernet> router tail -20 /var/log/transparent_proxy.log
+```
 
-### Docker Images
-- ✅ Router image builds successfully
-- ✅ IoT device image builds successfully
-- ✅ All required packages installed
-- ✅ Scripts copied and executable
+## Verification Results
 
-### Python Code
-- ✅ Syntax validated
-- ✅ No import errors (except Containernet not in CI environment)
-- ✅ All functions implemented
+| Feature | Status | Test |
+|---------|--------|------|
+| WAN Connectivity | ✅ | `ping 8.8.8.8` - 0% loss |
+| DNS Resolution | ✅ | `nslookup google.com` |
+| LAN-to-LAN | ✅ | `ping 10.0.0.x` - 0% loss |
+| Stealth ARP | ✅ | `arp-scan` shows real MACs |
+| LAN Blocking | ✅ | Blocked device hidden from ARP |
+| Port Security | ✅ | Spoofed MACs dropped |
+| Logging | ✅ | All blocks logged |
 
-### Bash Scripts
-- ✅ Syntax validated
-- ✅ Scripts executable
-- ✅ Proper error handling
+## Design Decisions
 
-### Documentation
-- ✅ Comprehensive testing guide
-- ✅ Quick start guide
-- ✅ Detailed test sequence
-- ✅ Troubleshooting sections
-- ✅ Expected outputs documented
+1. **Why `mod_dl_dst` instead of ARP poisoning?**
+   - ARP poisoning is detectable via `arp-scan`
+   - `mod_dl_dst` is invisible at Layer 2
+   - Stealth: devices see real MACs but traffic is intercepted
+
+2. **Why block LAN→LAN in kernel?**
+   - Kernel would forward packets directly, bypassing proxy
+   - Blocking forces all LAN traffic through proxy for inspection
+   - Explicit NAT gateway exception prevents breaking WAN
+
+3. **Why cache flow decisions?**
+   - Avoid re-checking blacklist for every packet
+   - Cache invalidated on config change
+   - Significant performance improvement for high traffic
 
 ## Requirements Met
 
-All requirements from the problem statement are implemented:
+All requirements from `todo.md`:
 
-1. ✅ Router container created
-2. ✅ SmartTV container created
-3. ✅ Bulb container created
-4. ✅ Fridge container created
-5. ✅ PC container created
-6. ✅ Devices not connected at beginning
-7. ✅ Can exec into container and connect to router
-8. ✅ Router logs timings, MAC addresses, DHCP details
-9. ✅ Internet access from each container
-10. ✅ Device discovery on LAN
-11. ✅ DNS queries from devices
-12. ✅ NAT to connect to internet via real WAN
-13. ✅ Dockerfiles created
-14. ✅ Containers tested (images built successfully)
-15. ✅ Documentation for testing provided
+- ✅ Containernet with Controller and Switch
+- ✅ Router container (10.0.0.1) as default gateway
+- ✅ Four IoT containers (SmartTV, Bulb, Fridge, PC)
+- ✅ NAT bridge for internet access
+- ✅ Dynamic onboarding (devices start disconnected)
+- ✅ NAT Masquerading with IP forwarding
+- ✅ Intelligent logging (Scapy-based)
+- ✅ DNS forwarding (dnsmasq)
 
-All technical requirements from todo.md are also fully implemented.
-
-## How to Use
-
-1. **Check prerequisites**: `sudo ./validate_setup.sh`
-2. **Start network**: `sudo python3 network_setup.py`
-3. **Onboard devices**: `py net.onboard_device('Bulb')`
-4. **Test connectivity**: `py net.test_device_connectivity('Bulb')`
-5. **View logs**: `py net.show_router_logs()`
-6. **Discover devices**: `py net.discover_devices('PC')`
-
-## Notes
-
-- Containernet must be installed on the host system
-- Docker must be available and running
-- Root privileges required (for network manipulation)
-- All scripts and documentation are comprehensive and ready to use
-- Implementation follows best practices for network virtualization
-
-## Conclusion
-
-This implementation provides a complete, functional, and well-documented Containernet-based network environment that meets all specified requirements. The system is ready for use and testing on any system with Containernet installed.
+**Additional features:**
+- ✅ Stealth ARP (undetectable interception)
+- ✅ Per-device IP/domain blacklisting
+- ✅ LAN isolation and blocking
+- ✅ Port security (anti-spoofing)
+- ✅ Comprehensive logging

@@ -38,11 +38,12 @@ def apply_rules():
     run_cmd("iptables -C FORWARD -j BLACKLIST 2>/dev/null || iptables -I FORWARD -j BLACKLIST")
     
     # OPTIMIZATION: Fast Path for Established Connections (With Logging)
+    # BUT: Exclude WAN→LAN (eth0→router-eth0) - the Proxy handles that, not the kernel
     # 1. Log fast-path hits (limited to avoid spam)
     run_cmd("iptables -C FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -m limit --limit 1/sec -j LOG --log-prefix '[FAST-PATH] ' 2>/dev/null || iptables -I FORWARD 1 -m conntrack --ctstate ESTABLISHED,RELATED -m limit --limit 1/sec -j LOG --log-prefix '[FAST-PATH] '")
     
-    # 2. Accept fast-path hits
-    run_cmd("iptables -C FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || iptables -I FORWARD 2 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
+    # 2. Accept fast-path hits (but NOT for eth0→router-eth0, which is WAN→LAN)
+    run_cmd("iptables -C FORWARD ! -i eth0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || iptables -I FORWARD 2 ! -i eth0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
 
     for device, config in data.items():
         mac = config.get("mac")
