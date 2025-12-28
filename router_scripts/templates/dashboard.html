@@ -750,7 +750,10 @@
             container.appendChild(alert);
 
             setTimeout(() => {
-                alert.remove();
+                // Check if element still exists before removing
+                if (alert && alert.parentNode) {
+                    alert.remove();
+                }
             }, 5000);
         }
 

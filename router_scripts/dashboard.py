@@ -9,6 +9,7 @@ import json
 import subprocess
 import os
 import logging
+import fcntl
 from datetime import datetime
 
 app = Flask(__name__, 
@@ -42,10 +43,16 @@ def load_blacklist():
         return {}
 
 def save_blacklist(data):
-    """Save the blacklist configuration"""
+    """Save the blacklist configuration with file locking"""
     try:
         with open(BLACKLIST_FILE, 'w') as f:
-            json.dump(data, f, indent=4)
+            # Acquire exclusive lock to prevent race conditions
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                json.dump(data, f, indent=4)
+            finally:
+                # Always release the lock
+                fcntl.flock(f, fcntl.LOCK_UN)
         return True
     except Exception as e:
         logging.error(f"Failed to save blacklist: {e}")
@@ -166,7 +173,13 @@ def api_devices():
 def api_logs():
     """Get logs"""
     log_type = request.args.get('type', 'all')
-    limit = int(request.args.get('limit', 50))
+    try:
+        limit = int(request.args.get('limit', 50))
+        # Validate limit range
+        if limit < 1 or limit > 1000:
+            limit = 50
+    except (ValueError, TypeError):
+        limit = 50
     logs = get_logs(log_type, limit)
     return jsonify(logs)
 
