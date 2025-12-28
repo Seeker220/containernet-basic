@@ -152,7 +152,12 @@ class ContainernetNetwork:
         info("  Starting IP Blacklist Manager...\n")
         self.router.cmd("python3 /usr/local/bin/apply_blacklist.py > /var/log/blacklist_manager.out 2>&1 &")
         
+        info("  Starting Web Dashboard on port 8080...\n")
+        self.router.cmd("python3 /usr/local/bin/dashboard.py > /var/log/dashboard.out 2>&1 &")
+        
         time.sleep(2)
+        
+        info("  ✓ Dashboard available at http://10.0.0.1:8080\n")
         
     def onboard_device(self, device_name):
         """
@@ -283,7 +288,7 @@ class ContainernetNetwork:
 
         info("\n*** Blacklist Encounters (IP - from Kernel):\n")
         # Run dmesg on host because container might be restricted
-        dmesg_out = subprocess.getoutput("dmesg | grep '\[IP' | tail -50")
+        dmesg_out = subprocess.getoutput("dmesg | grep '\\[IP' | tail -50")
         if dmesg_out:
             info(dmesg_out + "\n")
         else:
@@ -349,13 +354,39 @@ class ContainernetNetwork:
     
     def run_cli(self):
         """Run the Mininet CLI."""
-        info("\n*** Running CLI\n")
-        info("*** Type 'help' for available commands\n")
-        info("*** Custom commands available via Python:\n")
-        info("***   net.onboard_device('SmartTV')\n")
-        info("***   net.test_device_connectivity('SmartTV')\n")
-        info("***   net.show_router_logs()\n")
-        info("***   net.discover_devices('SmartTV')\n")
+        info("\n" + "="*70 + "\n")
+        info("***                  CONTAINERNET ROUTER CONTROL                    ***\n")
+        info("="*70 + "\n\n")
+        
+        info("*** 🌐 Web Dashboard: http://10.0.0.1:8080\n")
+        info("*** 📡 Router IP: %s\n" % ROUTER_IP)
+        info("*** 📱 Available devices: %s\n" % list(self.devices.keys()))
+        info("\n")
+        
+        info("*** 🎯 QUICK START COMMANDS:\n")
+        info("***   py net.onboard_device('SmartTV')      - Connect a device\n")
+        info("***   py net.test_device_connectivity('SmartTV') - Test connectivity\n")
+        info("***   py net.show_router_logs()             - View router logs\n")
+        info("***   py net.discover_devices('SmartTV')    - Network discovery\n")
+        info("\n")
+        
+        info("*** 🛡️ SECURITY COMMANDS:\n")
+        info("***   py net.block_domain('SmartTV', 'netflix.com')\n")
+        info("***   py net.unblock_domain('SmartTV', 'netflix.com')\n")
+        info("***   py net.block_ip('SmartTV', '1.1.1.1')\n")
+        info("***   py net.unblock_ip('SmartTV', '1.1.1.1')\n")
+        info("***   py net.show_blacklist()\n")
+        info("\n")
+        
+        info("*** 💡 STANDARD MININET COMMANDS:\n")
+        info("***   nodes                     - List all nodes\n")
+        info("***   links                     - Show network links\n")
+        info("***   net                       - Display network topology\n")
+        info("***   pingall                   - Ping between all hosts\n")
+        info("***   xterm <node>              - Open terminal for node\n")
+        info("***   <node> <cmd>              - Run command on node\n")
+        info("***   exit                      - Stop network and exit\n")
+        info("\n" + "="*70 + "\n\n")
         
         # Make the network object available in CLI
         CLI(self.net, script=None)

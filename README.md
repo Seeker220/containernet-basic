@@ -99,8 +99,47 @@ root@SmartTV:/# ping google.com
 | **SmartTV** | IoT Device | DHCP | Samsung Smart TV |
 | **Bulb** | IoT Device | DHCP | Smart Lightbulb |
 
+## Web Dashboard 🎨
+
+The router now includes a **modern web-based control panel** with a sleek, colorful UI featuring:
+
+*   **Real-time Device Monitoring**: View all connected devices, their status, IP, and MAC addresses
+*   **Dynamic Blacklist Management**: Block/unblock domains and IPs through an intuitive interface
+*   **Live System Logs**: Monitor traffic, DNS queries, and blacklist encounters in real-time
+*   **Statistics Dashboard**: Visual stats showing total devices, online devices, and blocked items
+*   **Responsive Design**: Gradient-based modern UI with smooth animations
+
+### Accessing the Dashboard
+
+Once the network is running, access the dashboard at:
+```
+http://10.0.0.1:8080
+```
+
+The dashboard is automatically started when the router container initializes. You can access it from:
+- Your host machine's browser (if proper routing is configured)
+- From any connected IoT device in the network
+
+### Dashboard Features
+
+1. **Device Overview**: See all devices with online/offline status
+2. **Control Center**: 
+   - Select a device
+   - Choose to block domains or IP addresses
+   - Add or remove blocking rules instantly
+3. **System Logs**: View real-time logs categorized by type (Traffic, DNS, Blacklist)
+4. **Auto-refresh**: Dashboard updates every 5 seconds automatically
+
+## Enhanced Terminal Control 💻
+
+The CLI now features improved formatting with:
+- Color-coded section headers
+- Emoji icons for better visual organization
+- Quick reference to all available commands
+- Web dashboard URL prominently displayed
+
 ## Future Roadmap 🚀
 *   **Intercept Local Traffic**: Currently, devices on the same LAN can communicate directly via the switch, bypassing the router. Future updates will implement **Client Isolation** using OpenFlow rules on the switch or Private VLANs to force all traffic through the router for inspection.
 *   **Deep Packet Inspection (DPI)**: Analyze packet payloads for malicious patterns.
-*   **Web Dashboard**: A GUI for managing the network and blacklist rules.
+*   ~~**Web Dashboard**: A GUI for managing the network and blacklist rules.~~ ✅ **COMPLETED**
 
