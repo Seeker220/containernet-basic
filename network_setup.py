@@ -288,7 +288,7 @@ class ContainernetNetwork:
 
         info("\n*** Blacklist Encounters (IP - from Kernel):\n")
         # Run dmesg on host because container might be restricted
-        dmesg_out = subprocess.getoutput("dmesg | grep '\[IP' | tail -50")
+        dmesg_out = subprocess.getoutput("dmesg | grep '\\[IP' | tail -50")
         if dmesg_out:
             info(dmesg_out + "\n")
         else:
