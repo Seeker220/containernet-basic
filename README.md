@@ -113,6 +113,45 @@ sudo docker rm -f $(docker ps -aq)  # Remove containers
 - [QUICKSTART.md](QUICKSTART.md) - Quick start guide
 - [todo.md](todo.md) - Original requirements
 
+## Roadmap
+
+### 1. Device Lifecycle
+- [ ] Handle device disconnect/reconnect gracefully
+- [ ] Persist device state across network restarts
+
+### 2. Security Hardening
+
+**IP Spoofing Protection:**
+> Current: PC (valid MAC) can claim SmartTV's IP (10.0.0.10). Blacklist checks PC's MAC → PC's rules apply.
+> 
+> Fix: Add IP-to-MAC binding in OVS (not just MAC-to-port).
+
+```bash
+# Proposed: For each device, add explicit IP binding
+# (Device on port 3 with MAC X must use IP Y)
+ovs-ofctl add-flow s1 priority=2500,ip,in_port=3,dl_src=PC_MAC,nw_src=PC_IP,actions=NORMAL
+ovs-ofctl add-flow s1 priority=2400,ip,in_port=3,actions=DROP  # Reject spoofed IPs
+```
+
+- [ ] Implement IP-MAC binding enforcement
+- [ ] Certificate validation for LAN domain communication (mitigate fake CA/DNS spoofing)
+
+### 3. Performance Optimization
+
+| Current | Improvement | Impact |
+|---------|-------------|--------|
+| Python/Scapy proxy | eBPF/XDP filtering | 10-100x faster |
+| Per-packet Python callback | OVS conntrack + ct_state | Wire-speed stateful |
+| FLOW_CACHE in Python dict | OVS `learn` action | Hardware-accelerated |
+| Python ARP handler | OVS ARP responder | Reduces CPU load |
+| Single-threaded proxy | Multi-queue RX + threading | Better CPU utilization |
+
+### 4. Future Features
+- [ ] Time-based rules (e.g., block Netflix during study hours)
+- [ ] Deep Packet Inspection (DPI) for malicious patterns
+- [ ] Web dashboard for rule management
+- [ ] Traffic analytics and visualization
+
 ## License
 
 MIT
