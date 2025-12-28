@@ -4,6 +4,13 @@
 # Enable IP forwarding
 sysctl -w net.ipv4.ip_forward=1
 
+# Disable ICMP Redirects (Silence Noise)
+sysctl -w net.ipv4.conf.all.send_redirects=0
+sysctl -w net.ipv4.conf.default.send_redirects=0
+sysctl -w net.ipv4.conf.eth0.send_redirects=0
+sysctl -w net.ipv4.conf.router-eth0.send_redirects=0
+
+
 # Set up NAT masquerading on eth0 (the interface connected to the internet)
 iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE
 
