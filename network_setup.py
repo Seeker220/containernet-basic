@@ -16,6 +16,9 @@ from mininet.log import info, setLogLevel
 import time
 import subprocess
 
+# Version
+VERSION = "1.0.0"
+
 # Network configuration
 ROUTER_IP = "10.0.0.1"
 NETWORK_PREFIX = "10.0.0"
@@ -118,6 +121,14 @@ class ContainernetNetwork:
         self.net.block_ip = self.block_ip
         self.net.unblock_ip = self.unblock_ip
         self.net.show_blacklist = self.show_blacklist
+        
+        # PCAP capture methods
+        self.net.start_pcap_capture = self.start_pcap_capture
+        self.net.stop_pcap_capture = self.stop_pcap_capture
+        self.net.list_pcap_files = self.list_pcap_files
+        self.net.merge_pcap_files = self.merge_pcap_files
+        self.net.export_pcap = self.export_pcap
+        self.net.show_pcap_stats = self.show_pcap_stats
 
     def start_network(self):
         """Start the network."""
@@ -128,6 +139,7 @@ class ContainernetNetwork:
         self._configure_router()
         
         info("\n*** Network is ready!\n")
+        info("*** Version: %s\n" % VERSION)
         info("*** Router IP: %s\n" % ROUTER_IP)
         info("*** Available devices: %s\n" % list(self.devices.keys()))
         info("*** Use onboard_device('<device_name>') to connect a device\n")
@@ -155,6 +167,9 @@ class ContainernetNetwork:
         
         info("  Starting Transparent Proxy (LAN Isolation)...\n")
         self.router.cmd("python3 /usr/local/bin/transparent_proxy.py > /var/log/transparent_proxy.out 2>&1 &")
+        
+        info("  Starting PCAP Capture (Full traffic recording)...\n")
+        self.router.cmd("python3 /usr/local/bin/pcap_capture.py -o /var/log/pcap > /var/log/pcap_capture.out 2>&1 &")
         
         # Verify Services
         info("  Verifying services...\n")
@@ -414,6 +429,96 @@ class ContainernetNetwork:
         res = self.router.cmd("python3 /usr/local/bin/manage_blacklist.py show")
         info(res)
 
+    def start_pcap_capture(self, filter_expr=None):
+        """
+        Start PCAP capture on the router (if not already running).
+        
+        Args:
+            filter_expr: Optional BPF filter (e.g., "tcp port 80", "host 10.0.0.10")
+        """
+        # Check if already running
+        check = self.router.cmd("pgrep -f pcap_capture.py")
+        if check.strip():
+            info("*** PCAP capture is already running\n")
+            return
+            
+        filter_arg = f"-f '{filter_expr}'" if filter_expr else ""
+        info(f"*** Starting PCAP capture...\n")
+        self.router.cmd(f"python3 /usr/local/bin/pcap_capture.py -o /var/log/pcap {filter_arg} > /var/log/pcap_capture.out 2>&1 &")
+        time.sleep(1)
+        info("*** PCAP capture started. Files saved to /var/log/pcap/\n")
+    
+    def stop_pcap_capture(self):
+        """Stop PCAP capture on the router."""
+        info("*** Stopping PCAP capture...\n")
+        self.router.cmd("pkill -f pcap_capture.py")
+        time.sleep(1)
+        info("*** PCAP capture stopped\n")
+        self.list_pcap_files()
+    
+    def list_pcap_files(self):
+        """List all captured PCAP files."""
+        info("\n*** PCAP Capture Files:\n")
+        result = self.router.cmd("ls -lh /var/log/pcap/*.pcap 2>/dev/null || echo 'No capture files found'")
+        info(result)
+        
+    def merge_pcap_files(self, output_name=None):
+        """
+        Merge all PCAP files into a single file.
+        
+        Args:
+            output_name: Optional output filename (default: merged_<timestamp>.pcap)
+        """
+        info("*** Merging PCAP files...\n")
+        self.router.cmd("python3 /usr/local/bin/pcap_capture.py --merge -o /var/log/pcap")
+        self.list_pcap_files()
+    
+    def export_pcap(self, local_path="/tmp/pcap_export"):
+        """
+        Export all PCAP files from router to host filesystem.
+        
+        Args:
+            local_path: Directory on host to save PCAP files
+        """
+        import os
+        os.makedirs(local_path, exist_ok=True)
+        
+        info(f"*** Exporting PCAP files to {local_path}...\n")
+        
+        # Get container ID
+        container_id = self.router.cmd("cat /etc/hostname").strip()
+        
+        # Copy files using docker cp (runs on host)
+        result = subprocess.getoutput(f"docker cp mn.router:/var/log/pcap/. {local_path}/")
+        if result:
+            info(result + "\n")
+            
+        # List exported files
+        files = subprocess.getoutput(f"ls -lh {local_path}/*.pcap 2>/dev/null")
+        if files:
+            info(f"*** Exported files:\n{files}\n")
+        else:
+            info("*** No PCAP files found to export\n")
+    
+    def show_pcap_stats(self):
+        """Show PCAP capture statistics."""
+        info("\n*** PCAP Capture Status:\n")
+        
+        # Check if running
+        pid = self.router.cmd("pgrep -f pcap_capture.py").strip()
+        if pid:
+            info(f"  Status: Running (PID: {pid})\n")
+        else:
+            info("  Status: Stopped\n")
+            
+        # Show log output
+        info("\n*** PCAP Capture Log (last 10 lines):\n")
+        result = self.router.cmd("tail -10 /var/log/pcap_capture.out 2>/dev/null || echo 'No log file'")
+        info(result)
+        
+        # Show file stats
+        self.list_pcap_files()
+
     def discover_devices(self, from_device):
         """
         Discover other devices on the network from a specific device.
@@ -445,12 +550,21 @@ class ContainernetNetwork:
     def run_cli(self):
         """Run the Mininet CLI."""
         info("\n*** Running CLI\n")
+        info("*** Containernet IoT Security Testbed v%s\n" % VERSION)
         info("*** Type 'help' for available commands\n")
         info("*** Custom commands available via Python:\n")
         info("***   net.onboard_device('SmartTV')\n")
         info("***   net.test_device_connectivity('SmartTV')\n")
         info("***   net.show_router_logs()\n")
         info("***   net.discover_devices('SmartTV')\n")
+        info("*** PCAP Capture commands:\n")
+        info("***   net.show_pcap_stats()           - Show capture status\n")
+        info("***   net.list_pcap_files()           - List captured files\n")
+        info("***   net.stop_pcap_capture()         - Stop capture\n")
+        info("***   net.start_pcap_capture()        - Start capture\n")
+        info("***   net.start_pcap_capture('tcp')   - Start with BPF filter\n")
+        info("***   net.merge_pcap_files()          - Merge all pcap files\n")
+        info("***   net.export_pcap('/tmp/pcaps')   - Export to host filesystem\n")
         
         
         # Apply OpenFlow Isolation Rules (Smart Switch)

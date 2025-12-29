@@ -11,6 +11,7 @@ A high-fidelity network simulation using **Containernet** (Docker + Mininet) tha
 | **Per-Device Blacklist** | Block specific IPs/domains for individual devices |
 | **Port Security** | MAC binding prevents spoofing attacks |
 | **DNS Filtering** | Block domains via NXDOMAIN response |
+| **Full PCAP Capture** | Record all traffic to PCAP files for Wireshark analysis |
 | **Full Logging** | All security events logged for analysis |
 
 ## Prerequisites
@@ -60,6 +61,60 @@ containernet> SmartTV arp-scan --interface=eth1 --localnet
 | `py net.unblock_domain(device, domain)` | Unblock domain |
 | `py net.show_blacklist()` | Show all rules |
 | `py net.show_router_logs()` | Show security logs |
+
+## PCAP Traffic Capture
+
+Full packet capture of all traffic through the router for analysis with Wireshark or tcpdump.
+
+### PCAP Commands
+
+| Command | Description |
+|---------|-------------|
+| `py net.show_pcap_stats()` | Show capture status and statistics |
+| `py net.list_pcap_files()` | List all captured PCAP files |
+| `py net.stop_pcap_capture()` | Stop packet capture |
+| `py net.start_pcap_capture()` | Start packet capture |
+| `py net.start_pcap_capture('tcp port 80')` | Start with BPF filter |
+| `py net.merge_pcap_files()` | Merge all PCAP files into one |
+| `py net.export_pcap('/tmp/pcaps')` | Export files to host filesystem |
+
+### Usage Example
+
+```bash
+# PCAP capture starts automatically with the network
+# Check capture status
+containernet> py net.show_pcap_stats()
+
+# Stop capture and list files
+containernet> py net.stop_pcap_capture()
+
+# Export to host for Wireshark analysis
+containernet> py net.export_pcap('/tmp/pcap_export')
+
+# Start with custom filter (e.g., only HTTP traffic)
+containernet> py net.start_pcap_capture('tcp port 80 or tcp port 443')
+```
+
+### BPF Filter Examples
+
+| Filter | Description |
+|--------|-------------|
+| `tcp` | All TCP traffic |
+| `udp` | All UDP traffic |
+| `tcp port 80` | HTTP traffic |
+| `tcp port 443` | HTTPS traffic |
+| `host 10.0.0.10` | Traffic to/from specific IP |
+| `src host 10.0.0.10` | Traffic from specific IP |
+| `net 10.0.0.0/24` | Traffic within subnet |
+| `icmp` | ICMP/ping traffic |
+| `arp` | ARP packets only |
+
+### PCAP File Location
+
+- **Inside router container**: `/var/log/pcap/`
+- **Exported to host**: Specified path (default: `/tmp/pcap_export`)
+
+Files are automatically rotated at 100MB or 100,000 packets.
 
 ## How Blocking Works
 

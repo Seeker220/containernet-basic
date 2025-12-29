@@ -24,7 +24,9 @@ RUN pip3 install scapy
 # Create log directory
 RUN mkdir -p /var/log
 
-# Copy router scripts
+# Create pcap directory
+RUN mkdir -p /var/log/pcap
+
 # Copy router scripts
 COPY router_scripts/setup_nat.sh /usr/local/bin/setup_nat.sh
 COPY router_scripts/packet_logger.py /usr/local/bin/packet_logger.py
@@ -33,6 +35,7 @@ COPY router_scripts/apply_blacklist.py /usr/local/bin/apply_blacklist.py
 COPY router_scripts/manage_blacklist.py /usr/local/bin/manage_blacklist.py
 COPY router_scripts/transparent_proxy.py /usr/local/bin/transparent_proxy.py
 COPY router_scripts/blacklist.json /usr/local/bin/blacklist.json
+COPY router_scripts/pcap_capture.py /usr/local/bin/pcap_capture.py
 
 # Make scripts executable
 RUN chmod +x /usr/local/bin/*.sh /usr/local/bin/*.py
