@@ -17,7 +17,7 @@ import time
 import subprocess
 
 # Version
-VERSION = "1.0.0"
+VERSION = "1.0.3"
 
 # Network configuration
 ROUTER_IP = "10.0.0.1"
@@ -171,6 +171,10 @@ class ContainernetNetwork:
         
     def _configure_router(self):
         """Configure the router with NAT, DNS, and logging."""
+        info("  Configuring DNS for router (Google DNS)...\n")
+        self.router.cmd("echo 'nameserver 8.8.8.8' > /etc/resolv.conf")
+        self.router.cmd("echo 'nameserver 8.8.4.4' >> /etc/resolv.conf")
+        
         info("  Setting default gateway for router...\n")
         self.router.cmd(f"ip route add default via {NETWORK_PREFIX}.254")
 

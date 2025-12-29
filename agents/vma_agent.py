@@ -30,7 +30,7 @@ EXPLOIT_WEIGHT = 0.1
 
 # Port risk categories
 HIGH_RISK_PORTS = [21, 22, 23, 25, 53, 110, 135, 139, 143, 445, 512, 513, 514, 1433, 1521, 3306, 3389, 5432, 5900, 6379, 27017]
-MEDIUM_RISK_PORTS = [80, 443, 8080, 8443, 8000, 9000, 9090]
+MEDIUM_RISK_PORTS = [80, 443, 8080, 8443, 8000, 9000, 9090, 2121]
 LOW_RISK_PORTS = [123, 161, 162, 389, 636, 993, 995]
 
 # Service to keyword mapping for CVE searches
@@ -71,10 +71,327 @@ class CVEDatabase:
         """
         self.api_key = api_key
         self.cache = {}  # Simple in-memory cache
+    
+    def _parse_version(self, version_str: str) -> Tuple[List[int], str]:
+        """
+        Parse version string into comparable components.
+        
+        Args:
+            version_str: Version string like "3.0.5", "8.2p1", "2.4.41"
+            
+        Returns:
+            Tuple of (version_numbers_list, full_version_str)
+        """
+        if not version_str:
+            return ([], "")
+        
+        # Clean up version string - extract numeric parts
+        # Handle formats like: "3.0.5", "8.2p1", "2.4.41", "4ubuntu0.13"
+        version_str = version_str.strip().lower()
+        
+        # Extract leading version numbers (e.g., "8.2p1" -> [8, 2])
+        version_parts = []
+        current_num = ""
+        for char in version_str:
+            if char.isdigit():
+                current_num += char
+            elif char == '.' and current_num:
+                version_parts.append(int(current_num))
+                current_num = ""
+            elif current_num:
+                # Hit a non-digit, non-dot - save current number and stop
+                version_parts.append(int(current_num))
+                break
+        
+        # Don't forget the last number
+        if current_num:
+            version_parts.append(int(current_num))
+        
+        return (version_parts, version_str)
+    
+    def _version_in_range(self, target_version: str, start_version: str, end_version: str, 
+                          start_inclusive: bool = True, end_inclusive: bool = True) -> bool:
+        """
+        Check if target version falls within a version range.
+        
+        Args:
+            target_version: Version to check (e.g., "3.0.5")
+            start_version: Start of range (e.g., "3.0.0")
+            end_version: End of range (e.g., "3.0.10")
+            start_inclusive: Include start version in range
+            end_inclusive: Include end version in range
+            
+        Returns:
+            True if target is in range
+        """
+        target_parts, _ = self._parse_version(target_version)
+        start_parts, _ = self._parse_version(start_version) if start_version else ([], "")
+        end_parts, _ = self._parse_version(end_version) if end_version else ([], "")
+        
+        if not target_parts:
+            return False  # Can't compare without version
+        
+        # Pad lists to same length for comparison
+        max_len = max(len(target_parts), len(start_parts) if start_parts else 0, len(end_parts) if end_parts else 0)
+        target_parts.extend([0] * (max_len - len(target_parts)))
+        if start_parts:
+            start_parts.extend([0] * (max_len - len(start_parts)))
+        if end_parts:
+            end_parts.extend([0] * (max_len - len(end_parts)))
+        
+        # Check against start
+        if start_parts:
+            if start_inclusive:
+                if target_parts < start_parts:
+                    return False
+            else:
+                if target_parts <= start_parts:
+                    return False
+        
+        # Check against end
+        if end_parts:
+            if end_inclusive:
+                if target_parts > end_parts:
+                    return False
+            else:
+                if target_parts >= end_parts:
+                    return False
+        
+        return True
+    
+    def _check_cpe_match(self, cve, product: str, version: str) -> Tuple[bool, str]:
+        """
+        Check if a CVE's CPE configurations match the product/version.
+        Uses STRICT matching - only returns True if we can confirm the version is affected.
+        
+        Args:
+            cve: CVE object from nvdlib
+            product: Product name (e.g., "vsftpd", "OpenSSH")
+            version: Version string (e.g., "3.0.5", "8.2p1")
+            
+        Returns:
+            Tuple of (is_match, match_reason)
+        """
+        if not version:
+            return (False, "No version provided - cannot verify")
+        
+        product_lower = product.lower() if product else ""
+        target_version_parts, _ = self._parse_version(version)
+        
+        if not target_version_parts:
+            return (False, "Could not parse version")
+        
+        # Map common product names to their CPE identifiers
+        product_cpe_map = {
+            'vsftpd': ['vsftpd'],
+            'proftpd': ['proftpd'],
+            'openssh': ['openssh', 'ssh'],
+            'apache': ['apache', 'http_server', 'httpd'],
+            'samba': ['samba'],
+            'nginx': ['nginx'],
+            'mysql': ['mysql', 'mariadb'],
+            'mariadb': ['mariadb', 'mysql'],
+            'postgresql': ['postgresql'],
+            'redis': ['redis'],
+            'telnetd': ['telnetd', 'telnet', 'inetutils'],
+        }
+        
+        # Get CPE product names to look for
+        cpe_products = product_cpe_map.get(product_lower, [product_lower])
+        
+        # Try to get CPE configurations from CVE
+        try:
+            cpe_matches = []
+            
+            # Try configurations (newer nvdlib)
+            if hasattr(cve, 'configurations'):
+                for config in cve.configurations:
+                    if hasattr(config, 'nodes'):
+                        for node in config.nodes:
+                            if hasattr(node, 'cpeMatch'):
+                                cpe_matches.extend(node.cpeMatch)
+            
+            # Try direct cpe attribute
+            if hasattr(cve, 'cpe'):
+                cpe_list = cve.cpe if isinstance(cve.cpe, list) else [cve.cpe]
+                cpe_matches.extend(cpe_list)
+            
+            if not cpe_matches:
+                # No CPE data - be conservative and exclude
+                return (False, "No CPE data - cannot verify")
+            
+            # Track if we found our product in any CPE
+            found_product = False
+            version_matched = False
+            
+            for match in cpe_matches:
+                cpe_uri = ""
+                if hasattr(match, 'criteria'):
+                    cpe_uri = match.criteria.lower()
+                elif hasattr(match, 'cpe23Uri'):
+                    cpe_uri = match.cpe23Uri.lower()
+                elif isinstance(match, str):
+                    cpe_uri = match.lower()
+                
+                if not cpe_uri:
+                    continue
+                
+                # Check if this CPE is for our product
+                cpe_parts = cpe_uri.split(':')
+                if len(cpe_parts) < 5:
+                    continue
+                
+                cpe_product = cpe_parts[4] if len(cpe_parts) > 4 else ""
+                
+                # Check if CPE product matches our product
+                product_match = any(p in cpe_product or cpe_product in p for p in cpe_products)
+                if not product_match:
+                    continue
+                
+                found_product = True
+                
+                # Check if this CPE entry is marked as vulnerable
+                vulnerable = getattr(match, 'vulnerable', True)
+                if not vulnerable:
+                    continue
+                
+                # Get version constraints
+                ver_start_inc = getattr(match, 'versionStartIncluding', None)
+                ver_start_exc = getattr(match, 'versionStartExcluding', None)
+                ver_end_inc = getattr(match, 'versionEndIncluding', None)
+                ver_end_exc = getattr(match, 'versionEndExcluding', None)
+                
+                version_start = ver_start_inc or ver_start_exc
+                version_end = ver_end_inc or ver_end_exc
+                start_inclusive = ver_start_inc is not None
+                end_inclusive = ver_end_inc is not None
+                
+                # If there are version constraints, check them
+                if version_start or version_end:
+                    if self._version_in_range(version, version_start, version_end, start_inclusive, end_inclusive):
+                        return (True, f"Version {version} in range [{version_start or '*'} - {version_end or '*'}]")
+                    continue  # Our version is outside this range
+                
+                # Check exact version in CPE URI
+                if len(cpe_parts) >= 6:
+                    cpe_version = cpe_parts[5]
+                    
+                    # Skip if CPE version is wildcard
+                    if cpe_version in ['*', '-', '']:
+                        # Wildcard means all versions - but be careful
+                        # Check if the CVE is actually about this specific product
+                        # by looking at the description
+                        if hasattr(cve, 'descriptions') and cve.descriptions:
+                            for desc in cve.descriptions:
+                                if desc.lang == 'en':
+                                    desc_lower = desc.value.lower()
+                                    # Check if description mentions specific versions
+                                    if any(p in desc_lower for p in cpe_products):
+                                        # Product mentioned - likely applicable
+                                        version_matched = True
+                                        break
+                        continue
+                    
+                    # Parse CPE version and compare
+                    cpe_ver_parts, _ = self._parse_version(cpe_version)
+                    
+                    if cpe_ver_parts:
+                        # Check if our version matches or is close
+                        # Match if major.minor match (e.g., 3.0.5 matches 3.0.x)
+                        min_len = min(len(target_version_parts), len(cpe_ver_parts), 2)
+                        if target_version_parts[:min_len] == cpe_ver_parts[:min_len]:
+                            return (True, f"Version match: {cpe_version}")
+            
+            # If we found product but no version matched
+            if found_product:
+                if version_matched:
+                    return (True, "Product match with wildcard version")
+                return (False, f"Product found but version {version} not in affected versions")
+            
+            # Product not found in CPEs - this CVE is not about our product
+            return (False, "Product not found in CVE's CPE list")
+            
+        except Exception as e:
+            # On error, be conservative and EXCLUDE the CVE
+            return (False, f"CPE check error: {e}")
+    
+    def _check_description_relevance(self, cve, product: str, service_name: str) -> Tuple[bool, str]:
+        """
+        Check if CVE description is actually relevant to the product/service.
+        Used when no version info is available to filter false positives.
+        
+        Args:
+            cve: CVE object from nvdlib
+            product: Product name (e.g., "Linux telnetd")
+            service_name: Service name (e.g., "telnet")
+            
+        Returns:
+            Tuple of (is_relevant, reason)
+        """
+        # Keywords that indicate the CVE is about a specific device/vendor, not generic software
+        device_indicators = [
+            'router', 'firmware', 'device', 'iot', 'camera', 'dvr', 'nvr',
+            'modem', 'gateway', 'access point', 'switch', 'fiberhome',
+            'juplink', 'dlink', 'd-link', 'tp-link', 'tplink', 'netgear',
+            'linksys', 'asus', 'zyxel', 'huawei', 'cisco', 'mikrotik',
+            'ubiquiti', 'hikvision', 'dahua', 'tenda', 'xiaomi'
+        ]
+        
+        # Get product name parts for matching
+        product_lower = product.lower() if product else ""
+        service_lower = service_name.lower()
+        
+        # Extract meaningful product keywords
+        product_keywords = []
+        if product_lower:
+            # Split product name and filter short words
+            parts = product_lower.replace('-', ' ').replace('_', ' ').split()
+            product_keywords = [p for p in parts if len(p) > 2 and p not in ['the', 'and', 'for']]
+        
+        try:
+            description = ""
+            if hasattr(cve, 'descriptions') and cve.descriptions:
+                for desc in cve.descriptions:
+                    if desc.lang == 'en':
+                        description = desc.value.lower()
+                        break
+            
+            if not description:
+                return (True, "No description to check")
+            
+            # Check if description mentions specific devices/vendors
+            for indicator in device_indicators:
+                if indicator in description:
+                    # Check if our product is actually mentioned
+                    if product_keywords:
+                        if not any(kw in description for kw in product_keywords):
+                            return (False, f"CVE is about specific device ({indicator}), not {product}")
+                    else:
+                        return (False, f"CVE is about specific device ({indicator})")
+            
+            # For telnet specifically, filter out device-specific CVEs
+            if service_lower == 'telnet':
+                # Check if it's about a generic telnet daemon
+                generic_telnet = ['telnetd', 'telnet daemon', 'inetutils', 'netkit', 'gnu inetutils']
+                if any(gt in description for gt in generic_telnet):
+                    return (True, "Generic telnet daemon CVE")
+                
+                # If CVE mentions telnet but in context of a specific device
+                if 'telnet' in description:
+                    # Look for device model numbers or specific vendor names
+                    import re
+                    model_pattern = r'\b[a-z]{2,}-?\d{2,}[a-z]*\b'  # e.g., HG6245D, RX4-1500
+                    if re.search(model_pattern, description):
+                        return (False, "CVE mentions specific device model")
+            
+            return (True, "Description appears relevant")
+            
+        except Exception as e:
+            return (True, f"Description check error: {e}")
         
     def lookup_service(self, service_name: str, version: str = None, product: str = None) -> List[Dict]:
         """
-        Look up CVEs for a service using NVD API.
+        Look up CVEs for a service using NVD API with version filtering.
         
         Args:
             service_name: Name of the service (e.g., 'ssh', 'http', 'mysql')
@@ -89,6 +406,9 @@ class CVEDatabase:
             return []
         
         matches = []
+        checked_count = 0
+        filtered_count = 0
+        desc_filtered = 0
         
         # Build search keyword
         search_term = product.lower() if product else service_name.lower()
@@ -105,17 +425,32 @@ class CVEDatabase:
         
         try:
             for keyword in keywords[:2]:  # Limit to 2 keywords to avoid too many API calls
-                print(f"  [*] Searching NVD for: {keyword}")
+                print(f"  [*] Searching NVD for: {keyword}" + (f" (version {version})" if version else " (no version)"))
                 
                 try:
                     # Search NVD - use correct parameter names for nvdlib
                     if self.api_key:
-                        results = nvdlib.searchCVE(keywordSearch=keyword, key=self.api_key, limit=10)
+                        results = nvdlib.searchCVE(keywordSearch=keyword, key=self.api_key, limit=20)
                     else:
-                        results = nvdlib.searchCVE(keywordSearch=keyword, limit=10)
+                        results = nvdlib.searchCVE(keywordSearch=keyword, limit=20)
                     
                     for cve in results:
-                        cve_data = self._parse_cve(cve, version)
+                        checked_count += 1
+                        
+                        # Check if version matches CVE's affected versions
+                        if version and product:
+                            is_match, reason = self._check_cpe_match(cve, product, version)
+                            if not is_match:
+                                filtered_count += 1
+                                continue  # Skip this CVE - version not affected
+                        else:
+                            # No version provided - use description relevance check
+                            is_relevant, reason = self._check_description_relevance(cve, product, service_name)
+                            if not is_relevant:
+                                desc_filtered += 1
+                                continue  # Skip this CVE - not relevant to our product
+                        
+                        cve_data = self._parse_cve(cve, version, product)
                         if cve_data and cve_data["id"] not in [m["id"] for m in matches]:
                             matches.append(cve_data)
                             
@@ -129,6 +464,14 @@ class CVEDatabase:
                 
                 if matches:
                     break  # Found some results, stop searching
+            
+            if checked_count > 0:
+                filter_msg = f"  [*] Checked {checked_count} CVEs"
+                if filtered_count > 0:
+                    filter_msg += f", filtered {filtered_count} by version"
+                if desc_filtered > 0:
+                    filter_msg += f", filtered {desc_filtered} by relevance"
+                print(filter_msg)
                     
         except Exception as e:
             print(f"[!] CVE lookup error: {e}")
@@ -137,7 +480,7 @@ class CVEDatabase:
         self.cache[cache_key] = matches
         return matches
     
-    def _parse_cve(self, cve, version: str = None) -> Optional[Dict]:
+    def _parse_cve(self, cve, version: str = None, product: str = None) -> Optional[Dict]:
         """Parse CVE object from nvdlib into our format."""
         try:
             cve_id = cve.id
@@ -173,13 +516,20 @@ class CVEDatabase:
                             exploit_available = True
                             break
             
+            # Determine version match status
+            version_match = "unknown"
+            if version and product:
+                is_match, reason = self._check_cpe_match(cve, product, version)
+                version_match = "confirmed" if is_match else "not_affected"
+            
             return {
                 "id": cve_id,
                 "description": description[:200] + "..." if len(description) > 200 else description,
                 "cvss": cvss_score,
                 "severity": severity,
                 "exploit_available": exploit_available,
-                "published": str(cve.published) if hasattr(cve, 'published') else "Unknown"
+                "published": str(cve.published) if hasattr(cve, 'published') else "Unknown",
+                "version_match": version_match
             }
             
         except Exception as e:
@@ -466,8 +816,9 @@ def print_banner():
     """Print VMA banner."""
     banner = """
 ╔══════════════════════════════════════════════════════════════╗
-║     VMA - Vulnerability Management Agent v2.0                ║
+║     VMA - Vulnerability Management Agent v2.3                ║
 ║     Network Security Scanner & CVE Analyzer (NVD API)        ║
+║     STRICT Version + Description Relevance Filtering         ║
 ╚══════════════════════════════════════════════════════════════╝
 """
     print(banner)
@@ -507,11 +858,13 @@ def print_vulnerabilities(vulnerabilities: List[Dict]):
     
     if not vulnerabilities:
         print("No known vulnerabilities found for detected services")
+        print("(Version-aware filtering applied)")
         return
     
     for vuln in vulnerabilities:
         cve = vuln.get("cve", {})
         cvss = cve.get("cvss", 0)
+        version_match = cve.get("version_match", "unknown")
         
         # Severity label
         if cvss >= 9.0:
@@ -523,8 +876,18 @@ def print_vulnerabilities(vulnerabilities: List[Dict]):
         else:
             severity = "LOW"
         
-        print(f"\n[{severity}] {cve.get('id', 'Unknown CVE')}")
+        # Version match indicator
+        if version_match == "confirmed":
+            match_indicator = "✓ CONFIRMED"
+        elif version_match == "not_affected":
+            match_indicator = "? POTENTIAL"
+        else:
+            match_indicator = ""
+        
+        print(f"\n[{severity}] {cve.get('id', 'Unknown CVE')} {match_indicator}")
         print(f"  Port: {vuln.get('port')} ({vuln.get('service')})")
+        if vuln.get('version'):
+            print(f"  Version: {vuln.get('version')}")
         print(f"  CVSS Score: {cvss}")
         print(f"  Published: {cve.get('published', 'Unknown')}")
         print(f"  Description: {cve.get('description', 'No description')[:80]}...")
