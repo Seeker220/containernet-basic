@@ -16,16 +16,20 @@ RUN apt-get update && apt-get install -y \
     tcpdump \
     vim \
     procps \
+    nmap \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python packages for packet sniffing and logging
-RUN pip3 install scapy
+# Install Python packages for packet sniffing, logging, and CVE lookup
+RUN pip3 install scapy nvdlib
 
 # Create log directory
 RUN mkdir -p /var/log
 
 # Create pcap directory
 RUN mkdir -p /var/log/pcap
+
+# Create agents directory
+RUN mkdir -p /usr/local/bin/agents
 
 # Copy router scripts
 COPY router_scripts/setup_nat.sh /usr/local/bin/setup_nat.sh
@@ -36,6 +40,9 @@ COPY router_scripts/manage_blacklist.py /usr/local/bin/manage_blacklist.py
 COPY router_scripts/transparent_proxy.py /usr/local/bin/transparent_proxy.py
 COPY router_scripts/blacklist.json /usr/local/bin/blacklist.json
 COPY router_scripts/pcap_capture.py /usr/local/bin/pcap_capture.py
+
+# Copy VMA Agent
+COPY agents/vma_agent.py /usr/local/bin/agents/vma_agent.py
 
 # Make scripts executable
 RUN chmod +x /usr/local/bin/*.sh /usr/local/bin/*.py
@@ -49,5 +56,10 @@ RUN echo "listen-address=10.0.0.1" > /etc/dnsmasq.conf && \
     echo "dhcp-option=option:router,10.0.0.1" >> /etc/dnsmasq.conf && \
     echo "dhcp-option=option:dns-server,10.0.0.1" >> /etc/dnsmasq.conf
 
+# Set Google DNS for router's outbound connections (NVD API, etc.)
+RUN echo "nameserver 8.8.8.8" > /etc/resolv.conf.google
+RUN echo '#!/bin/bash\ncp /etc/resolv.conf.google /etc/resolv.conf' > /usr/local/bin/fix_dns.sh && \
+    chmod +x /usr/local/bin/fix_dns.sh
+
 # Keep container running
-CMD ["/bin/bash", "-c", "tail -f /dev/null"]
+CMD ["/bin/bash", "-c", "cp /etc/resolv.conf.google /etc/resolv.conf && tail -f /dev/null"]

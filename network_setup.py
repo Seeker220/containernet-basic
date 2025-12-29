@@ -30,7 +30,8 @@ DEVICE_IPS = {
     "SmartTV": f"{NETWORK_PREFIX}.10",
     "Bulb": f"{NETWORK_PREFIX}.20",
     "Fridge": f"{NETWORK_PREFIX}.30",
-    "PC": f"{NETWORK_PREFIX}.40"
+    "PC": f"{NETWORK_PREFIX}.40",
+    "Laptop": f"{NETWORK_PREFIX}.50"
 }
 
 # Custom MAC addresses for vendor identification (OUI)
@@ -38,7 +39,8 @@ DEVICE_MACS = {
     "SmartTV": "bc:e1:43:00:00:10",  # Apple Inc. (Apple TV)
     "Bulb": "24:0a:c4:00:00:20",     # Espressif (IoT)
     "Fridge": "00:01:02:03:04:05",   # Generic
-    "PC": "00:1b:63:00:00:40"        # Apple Inc.
+    "PC": "00:1b:63:00:00:40",       # Apple Inc.
+    "Laptop": "00:50:56:00:00:50"    # VMware (common for VMs/testing)
 }
 
 class ContainernetNetwork:
@@ -79,6 +81,15 @@ class ContainernetNetwork:
             "."
         ], check=True)
         
+        info("*** Building Laptop Docker image (vulnerable services)\n")
+        # Build the Laptop Docker image with multiple services
+        subprocess.run([
+            "docker", "build",
+            "-t", "laptop:latest", 
+            "-f", "dockerfiles/Dockerfile.laptop",
+            "."
+        ], check=True)
+        
         info("*** Adding router container\n")
         self.router = self.net.addDocker(
             'router',
@@ -101,6 +112,15 @@ class ContainernetNetwork:
                 environment={"CONTAINER_NAME": device_name}
             )
             self.devices[device_name] = device
+        
+        # Add Laptop with multiple exposed services
+        info("    Adding Laptop (multi-service)\n")
+        laptop = self.net.addDocker(
+            "Laptop",
+            dimage="laptop:latest",
+            environment={"CONTAINER_NAME": "Laptop"}
+        )
+        self.devices["Laptop"] = laptop
         
         info("*** Adding NAT for internet connectivity\n")
         self.nat = self.net.addNAT(
@@ -129,6 +149,11 @@ class ContainernetNetwork:
         self.net.merge_pcap_files = self.merge_pcap_files
         self.net.export_pcap = self.export_pcap
         self.net.show_pcap_stats = self.show_pcap_stats
+        
+        # VMA (Vulnerability Management Agent) methods
+        self.net.scan_device = self.scan_device
+        self.net.scan_ip = self.scan_ip
+        self.net.scan_all_devices = self.scan_all_devices
 
     def start_network(self):
         """Start the network."""
@@ -328,6 +353,13 @@ class ContainernetNetwork:
         info(f"  Registering {device_name} with Blacklist Manager...\n")
         self.router.cmd(f"python3 /usr/local/bin/manage_blacklist.py register {device_name} {mac_addr}")
         
+        # Start services for Laptop
+        if device_name == "Laptop":
+            info(f"  Starting Laptop services (SSH, HTTP, FTP, etc.)...\n")
+            device.cmd("/start_services.sh")
+            time.sleep(2)  # Give services time to start
+            info(f"  ✓ Services started\n")
+        
         # Test connectivity
         info(f"  Testing connectivity to router...\n")
         result = device.cmd(f"ping -c 1 -W 2 {ROUTER_IP}")
@@ -519,6 +551,90 @@ class ContainernetNetwork:
         # Show file stats
         self.list_pcap_files()
 
+    def scan_device(self, device_name: str, ports: str = "1-1024", aggressive: bool = False):
+        """
+        Run VMA (Vulnerability Management Agent) scan on a device.
+        
+        Args:
+            device_name: Name of the device to scan (e.g., 'SmartTV')
+            ports: Port range to scan (default: 1-1024)
+            aggressive: Enable aggressive scanning with service detection
+        """
+        if device_name not in self.devices:
+            info(f"*** Error: Device '{device_name}' not found\n")
+            info(f"*** Available devices: {list(self.devices.keys())}\n")
+            return
+        
+        # Get device IP - check if device is onboarded first
+        device = self.devices[device_name]
+        
+        # Check if eth1 interface exists
+        eth1_check = device.cmd("ip link show eth1 2>&1")
+        if "does not exist" in eth1_check or "Cannot find device" in eth1_check:
+            info(f"*** Error: Device '{device_name}' is not onboarded!\n")
+            info(f"*** Please run: net.onboard_device('{device_name}') first\n")
+            return
+        
+        ip_output = device.cmd("ip -4 addr show eth1 | grep -oP 'inet \\K[\\d.]+'").strip()
+        if not ip_output:
+            info(f"*** Error: Device '{device_name}' has no IP address on eth1\n")
+            info(f"*** Device may not have received DHCP. Try re-onboarding.\n")
+            return
+        
+        target_ip = ip_output.split('\n')[0]  # Get first IP
+        
+        info(f"\n*** Running VMA Scan on {device_name} ({target_ip})...\n")
+        info(f"*** Port range: {ports}\n")
+        info(f"*** Aggressive mode: {aggressive}\n")
+        info(f"*** This may take a few minutes...\n\n")
+        
+        # Build command
+        cmd = f"python3 /usr/local/bin/agents/vma_agent.py {target_ip} -p {ports}"
+        if aggressive:
+            cmd += " -A"
+        
+        # Run scan from router
+        result = self.router.cmd(cmd)
+        info(result)
+    
+    def scan_ip(self, target_ip: str, ports: str = "1-1024", aggressive: bool = False):
+        """
+        Run VMA (Vulnerability Management Agent) scan on any IP.
+        
+        Args:
+            target_ip: IP address to scan
+            ports: Port range to scan (default: 1-1024)
+            aggressive: Enable aggressive scanning with service detection
+        """
+        info(f"\n*** Running VMA Scan on {target_ip}...\n")
+        
+        # Build command
+        cmd = f"python3 /usr/local/bin/agents/vma_agent.py {target_ip} -p {ports}"
+        if aggressive:
+            cmd += " -A"
+        
+        # Run scan from router
+        result = self.router.cmd(cmd)
+        info(result)
+    
+    def scan_all_devices(self, ports: str = "1-1024"):
+        """
+        Run VMA scan on all onboarded devices.
+        
+        Args:
+            ports: Port range to scan (default: 1-1024)
+        """
+        info("\n*** Scanning all onboarded devices...\n")
+        
+        for device_name in self.devices:
+            device = self.devices[device_name]
+            ip_output = device.cmd("ip -4 addr show eth1 | grep -oP 'inet \\K[\\d.]+'").strip()
+            if ip_output:
+                info(f"\n{'='*60}\n")
+                self.scan_device(device_name, ports=ports)
+        
+        info("\n*** All scans complete!\n")
+
     def discover_devices(self, from_device):
         """
         Discover other devices on the network from a specific device.
@@ -565,6 +681,11 @@ class ContainernetNetwork:
         info("***   net.start_pcap_capture('tcp')   - Start with BPF filter\n")
         info("***   net.merge_pcap_files()          - Merge all pcap files\n")
         info("***   net.export_pcap('/tmp/pcaps')   - Export to host filesystem\n")
+        info("*** VMA (Vulnerability Scanner) commands:\n")
+        info("***   net.scan_device('SmartTV')      - Scan device for vulnerabilities\n")
+        info("***   net.scan_device('SmartTV', aggressive=True) - Aggressive scan\n")
+        info("***   net.scan_ip('10.0.0.10')        - Scan any IP address\n")
+        info("***   net.scan_all_devices()          - Scan all onboarded devices\n")
         
         
         # Apply OpenFlow Isolation Rules (Smart Switch)
