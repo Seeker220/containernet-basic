@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-Vulnerability Management Agent (VMA)
+Vulnerability Management Agent (VMA) v2.4
 Scans target devices for open ports, services, and known CVEs.
 Calculates risk scores using NVD (National Vulnerability Database) via nvdlib.
+Stores results in SQLite database for persistent retrieval.
 """
 
 import subprocess
@@ -19,6 +20,13 @@ try:
 except ImportError:
     NVDLIB_AVAILABLE = False
     print("[!] nvdlib not installed. Install with: pip3 install nvdlib")
+
+# Import security database
+try:
+    from security_db import SecurityDB
+    DB_AVAILABLE = True
+except ImportError:
+    DB_AVAILABLE = False
 
 # NVD API Key (get yours at https://nvd.nist.gov/developers/request-an-api-key)
 NVD_API_KEY = "48c77623-0b39-45cb-9247-fb4fefa1cf5d"
@@ -947,20 +955,47 @@ def print_risk_assessment(risk: Dict):
         print("  • Keep services updated")
 
 
-def scan_target(target_ip: str, ports: str = "1-1024", aggressive: bool = False, api_key: str = None) -> Dict:
+def scan_target(target_ip: str, ports: str = "1-1024", aggressive: bool = False, 
+                api_key: str = None, device_id: str = None, device_name: str = None) -> Dict:
     """
     Main function to scan a target and generate vulnerability report.
+    Results are automatically saved to SQLite database.
     
     Args:
         target_ip: IP address to scan
         ports: Port range (default: 1-1024)
         aggressive: Enable aggressive scanning
         api_key: Optional NVD API key
+        device_id: Device ID for database storage
+        device_name: Device name for database storage
         
     Returns:
         Complete scan report dictionary
     """
     print_banner()
+    
+    # Initialize database
+    db = None
+    scan_id = None
+    if DB_AVAILABLE:
+        try:
+            db = SecurityDB()
+            
+            # Generate device_id if not provided
+            if not device_id:
+                device_id = target_ip.replace('.', '_')
+            if not device_name:
+                device_name = f"Device_{target_ip}"
+            
+            # Register device
+            db.register_device(device_id, device_name, target_ip)
+            
+            # Start scan record
+            scan_id = db.start_scan(device_id, "vuln_scan", ports)
+            print(f"[*] Database: Scan #{scan_id} started for {device_id}")
+        except Exception as e:
+            print(f"[!] Database error: {e}")
+            db = None
     
     scanner = VulnerabilityScanner(target_ip, api_key=api_key)
     
@@ -968,17 +1003,74 @@ def scan_target(target_ip: str, ports: str = "1-1024", aggressive: bool = False,
     scan_results = scanner.run_port_scan(ports=ports, aggressive=aggressive)
     print_scan_results(scan_results)
     
+    # Save ports to database
+    if db and scan_results.get("services"):
+        try:
+            port_list = []
+            for svc in scan_results["services"]:
+                port_list.append({
+                    "port": svc.get("port"),
+                    "protocol": svc.get("protocol", "tcp"),
+                    "state": svc.get("state", "open"),
+                    "service": svc.get("name"),
+                    "product": svc.get("product"),
+                    "version": svc.get("version"),
+                    "extra_info": svc.get("extrainfo"),
+                })
+            db.store_open_ports(device_id, port_list, scan_id)
+            print(f"[*] Database: Stored {len(port_list)} open ports")
+        except Exception as e:
+            print(f"[!] Error saving ports: {e}")
+    
     # Discover vulnerabilities
     vulnerabilities = scanner.discover_vulnerabilities()
     print_vulnerabilities(vulnerabilities)
+    
+    # Save CVEs to database
+    if db and vulnerabilities:
+        try:
+            cve_list = []
+            for vuln in vulnerabilities:
+                cve_list.append({
+                    "port": vuln.get("port"),
+                    "cve_id": vuln.get("cve", {}).get("id"),
+                    "cvss": vuln.get("cve", {}).get("cvss"),
+                    "description": vuln.get("cve", {}).get("description"),
+                    "service": vuln.get("service"),
+                    "product": vuln.get("product"),
+                    "version": vuln.get("version"),
+                })
+            db.store_cves(device_id, cve_list, scan_id)
+            print(f"[*] Database: Stored {len(cve_list)} CVEs")
+        except Exception as e:
+            print(f"[!] Error saving CVEs: {e}")
     
     # Calculate risk score
     risk = scanner.calculate_risk_score(vulnerabilities)
     print_risk_assessment(risk)
     
+    # Update device risk in database
+    if db:
+        try:
+            db.update_device_risk(device_id, risk.get("total_score", 0), risk.get("rating", "UNKNOWN"))
+            
+            # Complete scan record
+            scan_summary = {
+                "ports_found": len(scan_results.get("services", [])),
+                "cves_found": len(vulnerabilities),
+                "risk_score": risk.get("total_score"),
+                "risk_rating": risk.get("rating"),
+            }
+            db.complete_scan(scan_id, scan_summary, "completed")
+            print(f"[*] Database: Scan #{scan_id} completed")
+        except Exception as e:
+            print(f"[!] Error finalizing scan: {e}")
+    
     # Return complete report
     return {
         "target": target_ip,
+        "device_id": device_id,
+        "scan_id": scan_id,
         "scan_results": scan_results,
         "vulnerabilities": vulnerabilities,
         "risk_assessment": risk
@@ -990,7 +1082,7 @@ def main():
     import argparse
     
     parser = argparse.ArgumentParser(
-        description="VMA - Vulnerability Management Agent (NVD API)",
+        description="VMA - Vulnerability Management Agent v2.4 (NVD API + SQLite)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -998,22 +1090,157 @@ Examples:
   %(prog)s 10.0.0.10 -p 1-65535         # Full port scan
   %(prog)s 10.0.0.10 -A                 # Aggressive scan
   %(prog)s 10.0.0.10 -o report.json     # Save report to file
+  %(prog)s 10.0.0.10 --device laptop    # Associate with device ID
   %(prog)s 10.0.0.10 --api-key KEY      # Use NVD API key for faster lookups
+  
+Database Commands:
+  %(prog)s --db-stats                   # Show database statistics
+  %(prog)s --db-devices                 # List all scanned devices
+  %(prog)s --db-cves --device laptop    # Show CVEs for a device
+  %(prog)s --db-ports --device laptop   # Show open ports for a device
         """
     )
     
-    parser.add_argument("target", help="Target IP address to scan")
+    parser.add_argument("target", nargs="?", help="Target IP address to scan")
     parser.add_argument("-p", "--ports", default="1-1024",
                        help="Port range to scan (default: 1-1024)")
     parser.add_argument("-A", "--aggressive", action="store_true",
                        help="Enable aggressive scanning")
     parser.add_argument("-o", "--output", help="Output report to JSON file")
     parser.add_argument("--api-key", help="NVD API key for higher rate limits")
+    parser.add_argument("--device", help="Device ID for database storage")
+    parser.add_argument("--name", help="Device name for database storage")
+    
+    # Database query options
+    parser.add_argument("--db-stats", action="store_true", help="Show database statistics")
+    parser.add_argument("--db-devices", action="store_true", help="List all devices")
+    parser.add_argument("--db-cves", action="store_true", help="Show CVEs (use --device for specific device)")
+    parser.add_argument("--db-ports", action="store_true", help="Show ports (use --device for specific device)")
+    parser.add_argument("--db-scans", action="store_true", help="Show scan history")
     
     args = parser.parse_args()
     
+    # Handle database query commands
+    if args.db_stats or args.db_devices or args.db_cves or args.db_ports or args.db_scans:
+        if not DB_AVAILABLE:
+            print("[!] Database not available")
+            return
+        
+        db = SecurityDB()
+        
+        if args.db_stats:
+            stats = db.get_global_stats()
+            print("\n" + "=" * 50)
+            print("VMA Database Statistics")
+            print("=" * 50)
+            print(f"Total Devices Scanned: {stats['total_devices']}")
+            print(f"Total CVEs Found: {stats['total_cves']}")
+            print(f"  - CRITICAL: {stats['cve_by_severity']['CRITICAL']}")
+            print(f"  - HIGH: {stats['cve_by_severity']['HIGH']}")
+            print(f"  - MEDIUM: {stats['cve_by_severity']['MEDIUM']}")
+            print(f"  - LOW: {stats['cve_by_severity']['LOW']}")
+            print(f"Scans in last 24h: {stats['scans_last_24h']}")
+            return
+        
+        if args.db_devices:
+            devices = db.get_all_devices()
+            if not devices:
+                print("No devices in database")
+                return
+            print("\n" + "=" * 80)
+            print(f"{'Device ID':<20} {'Name':<15} {'IP':<15} {'Risk':<10} {'Last Scan':<20}")
+            print("=" * 80)
+            for d in devices:
+                print(f"{d['device_id']:<20} {d['name']:<15} {d['ip'] or 'N/A':<15} "
+                      f"{d['risk_rating']:<10} {str(d['last_seen'])[:19]:<20}")
+            return
+        
+        if args.db_cves:
+            if args.device:
+                cves = db.get_device_cves(args.device)
+                title = f"CVEs for {args.device}"
+            else:
+                cves = db.get_all_cves()
+                title = "All CVEs"
+            
+            if not cves:
+                print("No CVEs found")
+                return
+            print("\n" + "=" * 100)
+            print(title)
+            print("=" * 100)
+            print(f"{'CVE ID':<20} {'CVSS':<6} {'Severity':<10} {'Port':<6} {'Service':<15} {'Product':<20}")
+            print("-" * 100)
+            for c in cves[:30]:
+                print(f"{c['cve_id'] or 'N/A':<20} {c['cvss_score'] or 0:<6.1f} {c['severity']:<10} "
+                      f"{c['port'] or 'N/A':<6} {(c['service_name'] or 'N/A')[:15]:<15} {(c['product'] or 'N/A')[:20]:<20}")
+            return
+        
+        if args.db_ports:
+            if not args.device:
+                print("Error: --device required for --db-ports")
+                return
+            ports = db.get_open_ports(args.device)
+            if not ports:
+                print(f"No ports found for {args.device}")
+                return
+            print("\n" + "=" * 80)
+            print(f"Open Ports for {args.device}")
+            print("=" * 80)
+            print(f"{'Port':<8} {'Proto':<6} {'Service':<15} {'Product':<20} {'Version':<15}")
+            print("-" * 80)
+            for p in ports:
+                print(f"{p['port']:<8} {p['protocol']:<6} {(p['service_name'] or 'N/A')[:15]:<15} "
+                      f"{(p['product'] or 'N/A')[:20]:<20} {(p['version'] or 'N/A')[:15]:<15}")
+            return
+        
+        if args.db_scans:
+            device_id = args.device
+            if device_id:
+                scans = db.get_device_scans(device_id)
+            else:
+                # Get recent scans for all devices
+                with db.get_connection() as conn:
+                    cursor = conn.cursor()
+                    cursor.execute('''
+                        SELECT s.*, d.name as device_name FROM scans s
+                        JOIN devices d ON s.device_id = d.device_id
+                        ORDER BY s.started_at DESC LIMIT 20
+                    ''')
+                    scans = [dict(row) for row in cursor.fetchall()]
+            
+            if not scans:
+                print("No scans found")
+                return
+            print("\n" + "=" * 90)
+            print("Scan History")
+            print("=" * 90)
+            print(f"{'ID':<5} {'Device':<15} {'Type':<12} {'Status':<10} {'Ports':<10} {'CVEs':<6} {'Started':<20}")
+            print("-" * 90)
+            for s in scans:
+                summary = s.get('summary', {}) or {}
+                if isinstance(summary, str):
+                    import json
+                    summary = json.loads(summary)
+                print(f"{s['id']:<5} {s['device_id'][:15]:<15} {s['scan_type']:<12} {s['status']:<10} "
+                      f"{summary.get('ports_found', 'N/A'):<10} {summary.get('cves_found', 'N/A'):<6} "
+                      f"{str(s['started_at'])[:19]:<20}")
+            return
+    
+    # Regular scan mode
+    if not args.target:
+        parser.print_help()
+        return
+    
     # Run scan
-    report = scan_target(args.target, ports=args.ports, aggressive=args.aggressive, api_key=args.api_key)
+    report = scan_target(
+        args.target, 
+        ports=args.ports, 
+        aggressive=args.aggressive, 
+        api_key=args.api_key,
+        device_id=args.device,
+        device_name=args.name
+    )
     
     # Save report if requested
     if args.output:
@@ -1023,7 +1250,8 @@ Examples:
         print(f"\n[*] Report saved to: {args.output}")
     
     print("\n" + "=" * 60)
-    print("Scan complete!")
+    print("Scan complete! Results saved to database.")
+    print("Use --db-cves --device <id> to retrieve CVEs later.")
     print("=" * 60)
 
 

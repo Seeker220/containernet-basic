@@ -51,6 +51,7 @@ class ContainernetNetwork:
         self.devices = {}
         self.switch = None
         self.nat = None
+        self.drspa_monitor_proc = None  # Background DRSPA monitor process
         
     def build_network(self):
         """Build the network infrastructure."""
@@ -154,6 +155,19 @@ class ContainernetNetwork:
         self.net.scan_device = self.scan_device
         self.net.scan_ip = self.scan_ip
         self.net.scan_all_devices = self.scan_all_devices
+        
+        # DRSPA (Device Risk Scoring & Protection Agent) methods
+        self.net.drspa_dashboard = self.drspa_dashboard
+        self.net.drspa_risk = self.drspa_risk
+        self.net.drspa_monitor = self.drspa_monitor
+        self.net.drspa_start_background = self.drspa_start_background
+        self.net.drspa_stop_monitor = self.drspa_stop_monitor
+        self.net.drspa_status = self.drspa_status
+        self.net.drspa_interfaces = self.drspa_interfaces
+        self.net.drspa_exploits = self.drspa_exploits
+        self.net.drspa_register_device = self.drspa_register_device
+        self.net.drspa_import_scan = self.drspa_import_scan
+        self.net.full_security_scan = self.full_security_scan
 
     def start_network(self):
         """Start the network."""
@@ -199,6 +213,16 @@ class ContainernetNetwork:
         
         info("  Starting PCAP Capture (Full traffic recording)...\n")
         self.router.cmd("python3 /usr/local/bin/pcap_capture.py -o /var/log/pcap > /var/log/pcap_capture.out 2>&1 &")
+        
+        info("  Starting DRSPA Traffic Monitor (Background)...\n")
+        self.router.cmd("nohup python3 /usr/local/bin/agents/drspa_agent.py monitor -i router-eth0 -d 0 > /tmp/drspa_monitor.log 2>&1 &")
+        time.sleep(1)
+        pid = self.router.cmd("pgrep -f 'drspa_agent.py monitor'").strip()
+        if pid:
+            self.drspa_monitor_proc = pid
+            info(f"    DRSPA monitor started (PID: {pid})\n")
+        else:
+            info("    Warning: DRSPA monitor failed to start\n")
         
         # Verify Services
         info("  Verifying services...\n")
@@ -639,6 +663,256 @@ class ContainernetNetwork:
         
         info("\n*** All scans complete!\n")
 
+    # ==================== DRSPA Methods ====================
+    
+    def drspa_dashboard(self):
+        """
+        Show DRSPA dashboard with device risk overview.
+        """
+        info("\n*** DRSPA Dashboard\n")
+        result = self.router.cmd("python3 /usr/local/bin/agents/drspa_agent.py dashboard")
+        info(result)
+    
+    def drspa_risk(self, device_name: str):
+        """
+        Show risk assessment for a specific device.
+        
+        Args:
+            device_name: Name of the device (e.g., 'SmartTV')
+        """
+        if device_name not in self.devices:
+            info(f"*** Error: Device '{device_name}' not found\n")
+            return
+        
+        # Use device name as ID
+        device_id = device_name.lower()
+        
+        info(f"\n*** Getting risk assessment for {device_name}...\n")
+        result = self.router.cmd(f"python3 /usr/local/bin/agents/drspa_agent.py risk {device_id}")
+        info(result)
+    
+    def _get_router_interface(self) -> str:
+        """
+        Auto-detect the correct network interface on the router.
+        Returns the first interface that's not 'lo'.
+        """
+        # Default to router-eth0 (most common in Containernet)
+        return 'router-eth0'
+    
+    def drspa_interfaces(self):
+        """
+        List available network interfaces on the router.
+        """
+        info("\n*** Network interfaces on router:\n")
+        result = self.router.cmd("ip -o link show | awk -F': ' '{print $2}' | sed 's/@.*//'")
+        info(result)
+        info("\n*** Interface details:\n")
+        result = self.router.cmd("ip addr show")
+        info(result)
+    
+    def drspa_monitor(self, duration: int = 60, interface: str = None):
+        """
+        Start traffic monitoring for exploit detection (blocking, for specified duration).
+        
+        Args:
+            duration: Monitoring duration in seconds (default: 60)
+            interface: Network interface to monitor (auto-detected if not specified)
+        """
+        if interface is None:
+            interface = self._get_router_interface()
+        info(f"\n*** Starting traffic monitor for {duration} seconds on {interface}...\n")
+        result = self.router.cmd(f"python3 /usr/local/bin/agents/drspa_agent.py monitor -i {interface} -d {duration}")
+        info(result)
+    
+    def drspa_start_background(self, interface: str = None):
+        """
+        Start continuous background traffic monitoring.
+        Monitor runs until drspa_stop_monitor() is called.
+        
+        Args:
+            interface: Network interface to monitor (auto-detected if not specified)
+        """
+        if self.drspa_monitor_proc is not None:
+            info("\n*** Background monitor already running! Use drspa_stop_monitor() first.\n")
+            return
+        
+        if interface is None:
+            interface = self._get_router_interface()
+        
+        info(f"\n*** Starting background traffic monitor on {interface}...\n")
+        
+        # Start the monitor in background using popen (non-blocking)
+        # Use nohup and redirect output to a log file
+        cmd = f"nohup python3 /usr/local/bin/agents/drspa_agent.py monitor -i {interface} -d 0 > /tmp/drspa_monitor.log 2>&1 &"
+        self.router.cmd(cmd)
+        
+        # Get the PID of the background process
+        pid = self.router.cmd("pgrep -f 'drspa_agent.py monitor'").strip()
+        if pid:
+            self.drspa_monitor_proc = pid
+            info(f"*** Background monitor started (PID: {pid})\n")
+            info("*** Traffic events will be logged to database automatically.\n")
+            info("*** Use drspa_status() to check monitor status.\n")
+            info("*** Use drspa_stop_monitor() to stop.\n")
+        else:
+            info("*** Failed to start background monitor!\n")
+    
+    def drspa_status(self):
+        """
+        Check status of background DRSPA monitor.
+        """
+        pid = self.router.cmd("pgrep -f 'drspa_agent.py monitor'").strip()
+        
+        if pid:
+            info(f"\n*** DRSPA Background Monitor: RUNNING (PID: {pid})\n")
+            # Show recent log entries
+            info("\n*** Recent log entries:\n")
+            log = self.router.cmd("tail -20 /tmp/drspa_monitor.log 2>/dev/null || echo 'No log file yet'")
+            info(log + "\n")
+            
+            # Show stats from database
+            info("\n*** Traffic Stats from Database:\n")
+            result = self.router.cmd("python3 /usr/local/bin/agents/drspa_agent.py stats")
+            info(result)
+        else:
+            self.drspa_monitor_proc = None
+            info("\n*** DRSPA Background Monitor: NOT RUNNING\n")
+            info("*** Use drspa_start_background() to start monitoring.\n")
+    
+    def drspa_stop_monitor(self):
+        """Stop background traffic monitoring."""
+        info("\n*** Stopping traffic monitor...\n")
+        self.router.cmd("pkill -f 'drspa_agent.py monitor'")
+        self.drspa_monitor_proc = None
+        info("*** Monitor stopped\n")
+        
+        # Show final summary
+        info("\n*** Final Traffic Summary:\n")
+        result = self.router.cmd("python3 /usr/local/bin/agents/drspa_agent.py stats")
+        info(result)
+    
+    def drspa_exploits(self, device_name: str = None):
+        """
+        Show exploit attempts for a device, or all devices if not specified.
+        
+        Args:
+            device_name: Name of the device (optional - shows all if not specified)
+        """
+        if device_name:
+            device_id = device_name.lower() if device_name in self.devices else device_name
+            info(f"\n*** Exploit attempts for {device_name}:\n")
+            result = self.router.cmd(f"python3 /usr/local/bin/agents/drspa_agent.py exploits {device_id}")
+        else:
+            info("\n*** All exploit attempts:\n")
+            result = self.router.cmd("python3 /usr/local/bin/agents/drspa_agent.py exploits")
+        info(result)
+    
+    def drspa_register_device(self, device_name: str):
+        """
+        Register a device with DRSPA for monitoring.
+        Called automatically during onboarding.
+        
+        Args:
+            device_name: Name of the device
+        """
+        if device_name not in self.devices:
+            info(f"*** Error: Device '{device_name}' not found\n")
+            return
+        
+        device = self.devices[device_name]
+        device_id = device_name.lower()
+        
+        # Get device IP
+        ip_output = device.cmd("ip -4 addr show eth1 | grep -oP 'inet \\K[\\d.]+'").strip()
+        if not ip_output:
+            info(f"*** Error: Device '{device_name}' has no IP address\n")
+            return
+        
+        ip = ip_output.split('\n')[0]
+        
+        # Get MAC address
+        mac = device.cmd("cat /sys/class/net/eth1/address 2>/dev/null").strip()
+        
+        info(f"*** Registering {device_name} with DRSPA...\n")
+        result = self.router.cmd(f"python3 /usr/local/bin/agents/drspa_agent.py register {device_id} {device_name} {ip}")
+        info(result)
+    
+    def drspa_import_scan(self, device_name: str, scan_file: str):
+        """
+        Import VMA scan results into DRSPA.
+        
+        Args:
+            device_name: Name of the device
+            scan_file: Path to JSON scan results file
+        """
+        if device_name not in self.devices:
+            info(f"*** Error: Device '{device_name}' not found\n")
+            return
+        
+        device_id = device_name.lower()
+        info(f"\n*** Importing scan results for {device_name}...\n")
+        result = self.router.cmd(f"python3 /usr/local/bin/agents/drspa_agent.py import {device_id} {scan_file}")
+        info(result)
+    
+    def full_security_scan(self, device_name: str, ports: str = "1-1024"):
+        """
+        Run full security scan: VMA scan + import to DRSPA + risk assessment.
+        
+        Args:
+            device_name: Name of the device
+            ports: Port range to scan
+        """
+        if device_name not in self.devices:
+            info(f"*** Error: Device '{device_name}' not found\n")
+            return
+        
+        device = self.devices[device_name]
+        device_id = device_name.lower()
+        
+        # Check if device is onboarded
+        eth1_check = device.cmd("ip link show eth1 2>&1")
+        if "does not exist" in eth1_check:
+            info(f"*** Error: Device '{device_name}' is not onboarded!\n")
+            info(f"*** Please run: net.onboard_device('{device_name}') first\n")
+            return
+        
+        # Get device IP
+        ip_output = device.cmd("ip -4 addr show eth1 | grep -oP 'inet \\K[\\d.]+'").strip()
+        if not ip_output:
+            info(f"*** Error: Device '{device_name}' has no IP address\n")
+            return
+        
+        target_ip = ip_output.split('\n')[0]
+        
+        info(f"\n{'='*60}\n")
+        info(f"*** FULL SECURITY SCAN: {device_name} ({target_ip})\n")
+        info(f"{'='*60}\n")
+        
+        # Step 1: Register device with DRSPA
+        info("\n[1/4] Registering device with DRSPA...\n")
+        mac = device.cmd("cat /sys/class/net/eth1/address 2>/dev/null").strip()
+        self.router.cmd(f"python3 /usr/local/bin/agents/drspa_agent.py register {device_id} {device_name} {target_ip}")
+        
+        # Step 2: Run VMA scan and save results
+        info("\n[2/4] Running vulnerability scan...\n")
+        scan_output = f"/tmp/{device_id}_scan.json"
+        vma_cmd = f"python3 /usr/local/bin/agents/vma_agent.py {target_ip} -p {ports} -A -o {scan_output}"
+        result = self.router.cmd(vma_cmd)
+        info(result)
+        
+        # Step 3: Import results to DRSPA
+        info("\n[3/4] Importing scan results to DRSPA...\n")
+        self.router.cmd(f"python3 /usr/local/bin/agents/drspa_agent.py import {device_id} {scan_output}")
+        
+        # Step 4: Show risk assessment
+        info("\n[4/4] Calculating risk score...\n")
+        risk_result = self.router.cmd(f"python3 /usr/local/bin/agents/drspa_agent.py risk {device_id}")
+        info(risk_result)
+        
+        info(f"\n{'='*60}\n")
+        info(f"*** FULL SECURITY SCAN COMPLETE: {device_name}\n")
+        info(f"{'='*60}\n")
+
     def discover_devices(self, from_device):
         """
         Discover other devices on the network from a specific device.
@@ -690,6 +964,15 @@ class ContainernetNetwork:
         info("***   net.scan_device('SmartTV', aggressive=True) - Aggressive scan\n")
         info("***   net.scan_ip('10.0.0.10')        - Scan any IP address\n")
         info("***   net.scan_all_devices()          - Scan all onboarded devices\n")
+        info("*** DRSPA (Risk Scoring Agent) commands:\n")
+        info("***   net.full_security_scan('Laptop')        - Full scan + risk score\n")
+        info("***   net.drspa_dashboard()                   - Show risk dashboard\n")
+        info("***   net.drspa_risk('SmartTV')               - Show device risk\n")
+        info("***   net.drspa_start_background()            - Start continuous monitoring\n")
+        info("***   net.drspa_status()                      - Check monitor status\n")
+        info("***   net.drspa_stop_monitor()                - Stop background monitor\n")
+        info("***   net.drspa_monitor(60)                   - Monitor traffic 60s (blocking)\n")
+        info("***   net.drspa_exploits('SmartTV')           - Show exploit attempts\n")
         
         
         # Apply OpenFlow Isolation Rules (Smart Switch)

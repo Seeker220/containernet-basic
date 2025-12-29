@@ -270,3 +270,59 @@ All requirements from `todo.md`:
 - ✅ LAN isolation and blocking
 - ✅ Port security (anti-spoofing)
 - ✅ Comprehensive logging
+
+## Security Agents
+
+### Agent 1: VMA (Vulnerability Management Agent)
+Location: `/agents/vma_agent.py`
+
+**Features:**
+- Port scanning with service detection
+- NVD CVE lookup with strict version matching
+- CPE-based vulnerability correlation
+- Description relevance filtering (removes device-specific false positives)
+
+**CLI Commands:**
+```python
+net.scan_device('SmartTV')              # Scan device for vulnerabilities
+net.scan_device('SmartTV', aggressive=True)  # Aggressive scan
+net.scan_ip('10.0.0.10')                # Scan any IP
+net.scan_all_devices()                  # Scan all onboarded devices
+```
+
+### Agent 2: DRSPA (Device Risk Scoring & Protection Agent)
+Location: `/agents/drspa_agent.py`
+
+**Features:**
+- Real-time traffic monitoring with Scapy
+- Exploit signature detection (FTP, SSH, Telnet, HTTP, SMB)
+- Redis-based persistent storage
+- Device risk scoring algorithm
+- Integration with VMA CVE results
+
+**CLI Commands:**
+```python
+net.full_security_scan('Laptop')        # Full VMA scan + DRSPA risk score
+net.drspa_dashboard()                   # Show risk dashboard for all devices
+net.drspa_risk('SmartTV')               # Show specific device risk details
+net.drspa_monitor(60)                   # Monitor traffic for 60 seconds
+net.drspa_exploits('SmartTV')           # Show exploit attempts for device
+net.drspa_register_device('Laptop')     # Manually register device
+net.drspa_import_scan('Laptop', scan_results)  # Import VMA scan results
+```
+
+**Risk Scoring Algorithm:**
+- Base score: 10 points
+- CVE penalties: -1 to -4 per CVE based on severity
+- Exploit penalties: -3 per detected exploit attempt
+- Suspicious traffic: -0.1 to -0.5 per event
+- Final score clamped to 0-10 range
+
+**Exploit Signatures:**
+| Service | Detection Pattern |
+|---------|------------------|
+| FTP | ProFTPD mod_copy, anonymous access, brute force |
+| SSH | Root login attempts, key scanning, version probing |
+| Telnet | Root/admin brute force, command injection |
+| HTTP | SQL injection, XSS, path traversal, command injection |
+| SMB | MS17-010, pipe attacks, null sessions |

@@ -17,19 +17,14 @@ RUN apt-get update && apt-get install -y \
     vim \
     procps \
     nmap \
+    sqlite3 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python packages for packet sniffing, logging, and CVE lookup
+# Install Python packages for packet sniffing, logging, CVE lookup
 RUN pip3 install scapy nvdlib
 
-# Create log directory
-RUN mkdir -p /var/log
-
-# Create pcap directory
-RUN mkdir -p /var/log/pcap
-
-# Create agents directory
-RUN mkdir -p /usr/local/bin/agents
+# Create directories
+RUN mkdir -p /var/log /var/log/pcap /usr/local/bin/agents /var/lib/security_agents
 
 # Copy router scripts
 COPY router_scripts/setup_nat.sh /usr/local/bin/setup_nat.sh
@@ -41,11 +36,17 @@ COPY router_scripts/transparent_proxy.py /usr/local/bin/transparent_proxy.py
 COPY router_scripts/blacklist.json /usr/local/bin/blacklist.json
 COPY router_scripts/pcap_capture.py /usr/local/bin/pcap_capture.py
 
+# Copy Security Database
+COPY agents/security_db.py /usr/local/bin/agents/security_db.py
+
 # Copy VMA Agent
 COPY agents/vma_agent.py /usr/local/bin/agents/vma_agent.py
 
+# Copy DRSPA Agent
+COPY agents/drspa_agent.py /usr/local/bin/agents/drspa_agent.py
+
 # Make scripts executable
-RUN chmod +x /usr/local/bin/*.sh /usr/local/bin/*.py
+RUN chmod +x /usr/local/bin/*.sh /usr/local/bin/*.py /usr/local/bin/agents/*.py
 
 # Configure dnsmasq (DHCP ONLY - DNS disabled on port 53)
 # port=0 disables DNS function so python script can use port 53
