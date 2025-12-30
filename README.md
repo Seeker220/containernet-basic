@@ -13,6 +13,10 @@ A high-fidelity network simulation using **Containernet** (Docker + Mininet) tha
 | **DNS Filtering** | Block domains via NXDOMAIN response |
 | **Full PCAP Capture** | Record all traffic to PCAP files for Wireshark analysis |
 | **Full Logging** | All security events logged for analysis |
+| **Network Discovery** | Real-time device identification and classification (NDA) |
+| **Traffic Profiling** | ML-based anomaly detection for IoT streams (TMPA) |
+| **Vuln Scanning** | On-demand port and service scanning (VMA) |
+| **Risk Scoring** | Dynamic risk assessment based on vulnerabilities and traffic (DRSPA) |
 
 ## Prerequisites
 
@@ -54,13 +58,56 @@ containernet> SmartTV arp-scan --interface=eth1 --localnet
 
 | Command | Description |
 |---------|-------------|
+| **Core Network** | |
 | `py net.onboard_device('Device')` | Connect device to network |
 | `py net.block_ip(device, ip)` | Block IP for device |
 | `py net.unblock_ip(device, ip)` | Unblock IP |
 | `py net.block_domain(device, domain)` | Block domain (DNS) |
 | `py net.unblock_domain(device, domain)` | Unblock domain |
-| `py net.show_blacklist()` | Show all rules |
 | `py net.show_router_logs()` | Show security logs |
+| **Agents** | |
+| `py net.nda_start()` / `stop()` | Control Discovery Agent |
+| `py net.nda_dashboard()` | View Discovered Devices |
+| `py net.tmpa_monitor(ip)` | Start Traffic Anomaly Monitor |
+| `py net.scan_device(dev)` | Run Vulnerability Scan |
+| `py net.drspa_risk(dev)` | Show Device Risk Score |
+| `py net.full_security_scan(dev)` | Full Audit (Scan + Risk) |
+
+## Security Agents
+
+The testbed integrates four advanced security agents for comprehensive IoT protection:
+
+### 1. Network Discovery Agent (NDA)
+*Real-time device inventory and classification.*
+- **Purpose**: Automatically discovers devices, identifies OS/Vendor, and maintains live inventory.
+- **Commands**:
+    - `net.nda_start()`: Start background discovery.
+    - `net.nda_dashboard()`: View discovered devices JSON.
+    - `net.nda_stop()`: Stop agent.
+
+### 2. Traffic Monitoring & Profiling Agent (TMPA)
+*Deep Learning-based Anomaly Detection.*
+- **Purpose**: Learns normal traffic patterns (training) and detects anomalies (monitoring) using Autoencoders.
+- **Commands**:
+    - `net.tmpa_capture(target_ip)`: Start training mode (data collection).
+    - `net.tmpa_monitor(target_ip)`: Start real-time monitoring.
+    - `net.tmpa_stop()`: Stop all TMPA processes.
+
+### 3. Vulnerability Management Agent (VMA)
+*On-demand Vulnerability Scanning.*
+- **Purpose**: Scans devices for open ports and vulnerable services.
+- **Commands**:
+    - `net.scan_device('SmartTV')`: Basic scan.
+    - `net.scan_device('SmartTV', aggressive=True)`: Deep scan (OS/Service detection).
+    - `net.scan_ip('10.0.0.50')`: Scan arbitrary IP.
+
+### 4. Device Risk Scoring & Protection Agent (DRSPA)
+*Holistic Risk Assessment.*
+- **Purpose**: Aggregates data from VMA, TMPA, and traffic logs to calculate a risk score (0-100).
+- **Commands**:
+    - `net.drspa_dashboard()`: View global risk dashboard.
+    - `net.drspa_risk('SmartTV')`: View specific device risk score.
+    - `net.full_security_scan('Device')`: Run VMA scan + Import to DRSPA + Calculate Risk.
 
 ## PCAP Traffic Capture
 
