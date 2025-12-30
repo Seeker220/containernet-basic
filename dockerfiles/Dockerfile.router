@@ -20,8 +20,8 @@ RUN apt-get update && apt-get install -y \
     sqlite3 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python packages for packet sniffing, logging, CVE lookup
-RUN pip3 install scapy nvdlib
+# Install Python packages for packet sniffing, logging, CVE lookup, and Agents
+RUN pip3 install scapy nvdlib pandas numpy scikit-learn requests xgboost python-nmap torch
 
 # Create directories
 RUN mkdir -p /var/log /var/log/pcap /usr/local/bin/agents /var/lib/security_agents
@@ -44,6 +44,12 @@ COPY agents/vma_agent.py /usr/local/bin/agents/vma_agent.py
 
 # Copy DRSPA Agent
 COPY agents/drspa_agent.py /usr/local/bin/agents/drspa_agent.py
+
+# Copy Network Discovery Agent
+COPY agents/network_discovery_agent /usr/local/bin/agents/network_discovery_agent
+
+# Copy Traffic Monitoring Agent
+COPY agents/traffic_monitoring_agent /usr/local/bin/agents/traffic_monitoring_agent
 
 # Make scripts executable
 RUN chmod +x /usr/local/bin/*.sh /usr/local/bin/*.py /usr/local/bin/agents/*.py

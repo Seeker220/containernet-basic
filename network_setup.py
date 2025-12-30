@@ -165,9 +165,19 @@ class ContainernetNetwork:
         self.net.drspa_status = self.drspa_status
         self.net.drspa_interfaces = self.drspa_interfaces
         self.net.drspa_exploits = self.drspa_exploits
-        self.net.drspa_register_device = self.drspa_register_device
         self.net.drspa_import_scan = self.drspa_import_scan
         self.net.full_security_scan = self.full_security_scan
+
+        # NDA (Network Discovery Agent) methods
+        self.net.nda_start = self.nda_start
+        self.net.nda_dashboard = self.nda_dashboard
+        self.net.nda_stop = self.nda_stop
+
+        # TMPA (Traffic Monitoring & Profiling Agent) methods
+        self.net.tmpa_capture = self.tmpa_capture
+        self.net.tmpa_monitor = self.tmpa_monitor
+        self.net.tmpa_stop = self.tmpa_stop
+
 
     def start_network(self):
         """Start the network."""
@@ -941,6 +951,124 @@ class ContainernetNetwork:
             if "alive" in result:
                 info(f"    {result}")
     
+    # ==================== NDA Methods ====================
+
+    def nda_start(self, interface: str = None):
+        """
+        Start the Network Discovery Agent (NDA).
+        """
+        if interface is None:
+            interface = self._get_router_interface()
+        
+        info(f"\n*** Starting Network Discovery Agent (NDA) on {interface}...\n")
+        
+        # Check if already running
+        pid = self.router.cmd("pgrep -f 'network_discovery_agent/agent.py'").strip()
+        if pid:
+            info(f"*** NDA is already running (PID: {pid})\n")
+            return
+
+        cmd = f"nohup python3 /usr/local/bin/agents/network_discovery_agent/agent.py > /var/log/nda.log 2>&1 &"
+        
+        # Need to ensure we are in the correct directory for pickle loading?
+        # The agent.py loads 'rf_model.pkl' from current dir. 
+        # So we must cd into the directory first.
+        full_cmd = f"cd /usr/local/bin/agents/network_discovery_agent && {cmd}"
+        
+        self.router.cmd(full_cmd)
+        time.sleep(2)
+        
+        pid = self.router.cmd("pgrep -f 'network_discovery_agent/agent.py'").strip()
+        if pid:
+            info(f"*** NDA started successfully (PID: {pid})\n")
+            info("*** Use nda_dashboard() to view discovered devices.\n")
+        else:
+            info("*** Failed to start NDA. Check /var/log/nda.log\n")
+
+    def nda_dashboard(self):
+        """
+        Show NDA Device Inventory.
+        """
+        info("\n*** NDA Device Inventory:\n")
+        # Read the JSON file we modified the agent to dump
+        result = self.router.cmd("cat /var/log/nda_inventory.json 2>/dev/null || echo 'No inventory data yet'")
+        info(result)
+        
+    def nda_stop(self):
+        """Stop the Network Discovery Agent."""
+        info("\n*** Stopping NDA...\n")
+        self.router.cmd("pkill -f 'network_discovery_agent/agent.py'")
+        info("*** NDA stopped\n")
+
+    # ==================== TMPA Methods ====================
+    
+    def tmpa_capture(self, target_ip: str, samples: int = 1000, epochs: int = 50):
+        """
+        Run TMPA in Training Mode (Data Collection).
+        
+        Args:
+            target_ip: IP of the device to learn from.
+            samples: Number of packets to collect.
+            epochs: Number of training epochs.
+        """
+        info(f"\n*** Starting TMPA Training for {target_ip}...\n")
+        info(f"*** Samples: {samples}, Epochs: {epochs}\n")
+        info("*** Please generate normal traffic on the device now!\n")
+        
+        interface = self._get_router_interface()
+        model_dir = "/var/lib/security_agents/models/tmpa"
+        
+        # Run in background but follow log
+        cmd = (f"cd /usr/local/bin/agents && "
+               f"nohup python3 -m traffic_monitoring_agent.main_agent train "
+               f"--interface {interface} --target-ip {target_ip} "
+               f"--train-samples {samples} --epochs {epochs} "
+               f"--model-dir {model_dir} > /var/log/tmpa_train.log 2>&1 &")
+        
+        self.router.cmd(cmd)
+        
+        time.sleep(1)
+        pid = self.router.cmd("pgrep -f 'traffic_monitoring_agent.main_agent train'").strip()
+        
+        if pid:
+            info(f"*** Training started (PID: {pid})\n")
+            info(f"*** Logs: /var/log/tmpa_train.log\n")
+            info(f"*** Monitor progress with: router.cmd('tail -f /var/log/tmpa_train.log')\n")
+        else:
+            info("*** Failed to start training. Check /var/log/tmpa_train.log\n")
+
+    def tmpa_monitor(self, target_ip: str, threshold: float = 0.05):
+        """
+        Start TMPA in Monitoring Mode (Real-time Detection).
+        """
+        info(f"\n*** Starting TMPA Monitor for {target_ip} (Threshold: {threshold})...\n")
+        
+        interface = self._get_router_interface()
+        model_dir = "/var/lib/security_agents/models/tmpa"
+        
+        cmd = (f"cd /usr/local/bin/agents && "
+               f"nohup python3 -m traffic_monitoring_agent.main_agent monitor "
+               f"--interface {interface} --target-ip {target_ip} "
+               f"--model-dir {model_dir} --threshold {threshold} "
+               f"--verbose > /var/log/tmpa_monitor_{target_ip}.log 2>&1 &")
+               
+        self.router.cmd(cmd)
+        time.sleep(1)
+        
+        pid = self.router.cmd("pgrep -f 'traffic_monitoring_agent.main_agent monitor'").strip()
+        
+        if pid:
+             info(f"*** Monitoring started (PID: {pid})\n")
+             info(f"*** Logs: /var/log/tmpa_monitor_{target_ip}.log\n")
+        else:
+             info(f"*** Failed to start monitor. Check logs.\n")
+             
+    def tmpa_stop(self):
+        """Stop all TMPA processes."""
+        info("\n*** Stopping TMPA processes...\n")
+        self.router.cmd("pkill -f 'traffic_monitoring_agent.main_agent'")
+        info("*** TMPA stopped\n")
+
     def run_cli(self):
         """Run the Mininet CLI."""
         info("\n*** Running CLI\n")
@@ -972,7 +1100,16 @@ class ContainernetNetwork:
         info("***   net.drspa_status()                      - Check monitor status\n")
         info("***   net.drspa_stop_monitor()                - Stop background monitor\n")
         info("***   net.drspa_monitor(60)                   - Monitor traffic 60s (blocking)\n")
+        info("***   net.drspa_monitor(60)                   - Monitor traffic 60s (blocking)\n")
         info("***   net.drspa_exploits('SmartTV')           - Show exploit attempts\n")
+        info("*** NDA (Network Discovery Agent) commands:\n")
+        info("***   net.nda_start()                         - Start Discovery Agent\n")
+        info("***   net.nda_dashboard()                     - Show Discovered Devices\n")
+        info("***   net.nda_stop()                          - Stop Discovery Agent\n")
+        info("*** TMPA (Traffic Monitoring) commands:\n")
+        info("***   net.tmpa_capture('10.0.0.10')           - Start Training (Data Collection)\n")
+        info("***   net.tmpa_monitor('10.0.0.10')           - Start Real-time Monitoring\n")
+        info("***   net.tmpa_stop()                         - Stop Traffic Monitoring\n")
         
         
         # Apply OpenFlow Isolation Rules (Smart Switch)
