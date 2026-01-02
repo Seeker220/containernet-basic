@@ -238,6 +238,7 @@ ovs-ofctl add-flow s1 priority=2400,ip,in_port=3,actions=DROP  # Reject spoofed 
 - [ ] Implement IP-MAC binding enforcement
 - [ ] Certificate validation for LAN domain communication (mitigate fake CA/DNS spoofing)
 - [ ] Implement Whitelist and Templist
+- [ ] Implement WAN -> LAN blocking
 ### 3. Performance Optimization
 
 | Current | Improvement | Impact |
